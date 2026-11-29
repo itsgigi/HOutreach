@@ -1,0 +1,218 @@
+{
+  "name": "Hotel Olimpia · 04 Risposte",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 15,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "simple": true,
+        "filters": {},
+        "options": {}
+      },
+      "id": "f57efe01-52bd-4670-a458-2aeacbb39b46",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Config"
+        },
+        "options": {}
+      },
+      "id": "0c897e83-e69d-4a32-9f01-f7695ceaf2ea",
+      "name": "Leggi Config",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Trasforma il tab \"Config\" (colonne: chiave | valore) in un unico oggetto.\nconst cfg = {};\nfor (const it of $input.all()) {\n  const k = String(it.json.chiave ?? '').trim();\n  if (k) cfg[k] = it.json.valore ?? '';\n}\nconst num = (k, d) => {\n  const v = parseFloat(String(cfg[k] ?? '').replace(',', '.'));\n  return Number.isFinite(v) ? v : d;\n};\nreturn [{\n  json: {\n    ...cfg,\n    hotel_nome: cfg.hotel_nome || 'Hotel Olimpia',\n    hotel_citta: cfg.hotel_citta || 'Avezzano',\n    hotel_lat: num('hotel_lat', 42.0311),\n    hotel_lon: num('hotel_lon', 13.4258),\n    raggio_km: num('raggio_km', 50),\n    mesi_orizzonte: num('mesi_orizzonte', 6),\n    punteggio_minimo: num('punteggio_minimo', 5),\n    sconto_percentuale: num('sconto_percentuale', 10),\n    giorni_followup: num('giorni_followup', 7),\n    giorni_blocco_contatto: num('giorni_blocco_contatto', 60),\n    max_bozze_per_run: num('max_bozze_per_run', 15),\n    max_invii_per_run: num('max_invii_per_run', 10),\n    prefisso_codice: cfg.prefisso_codice || 'OLIMPIA',\n    modello_estrazione: cfg.modello_estrazione || 'claude-sonnet-5-5',\n    modello_bozze: cfg.modello_bozze || 'claude-sonnet-5-5',\n  },\n}];\n"
+      },
+      "id": "160acfa0-739f-4e19-8925-9e6103e5ec27",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead"
+        },
+        "options": {}
+      },
+      "id": "e5330c98-e2e1-416b-bb64-8303c88c3187",
+      "name": "Leggi Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Abbina le mail in arrivo ai lead tramite il thread di Gmail.\nconst cfg = $('Config').first().json;\nconst msgs = $('Gmail Trigger').all().map((i) => i.json);\nconst lead = $('Leggi Lead').all().map((i) => i.json).filter((l) => l.id && l.thread_id);\nconst perThread = Object.fromEntries(lead.map((l) => [String(l.thread_id), l]));\nconst mioIndirizzo = String(cfg.hotel_email ?? '').trim().toLowerCase();\nconst OPTOUT = /(rimuov|cancell|non (ci |mi )?(scriv|contatt)|disiscriv|unsubscribe)/i;\n\nconst out = {};\nfor (const m of msgs) {\n  const l = perThread[String(m.threadId ?? '')];\n  if (!l) continue;\n  const da = String(m.From ?? m.from ?? '').toLowerCase();\n  if (mioIndirizzo && da.includes(mioIndirizzo)) continue; // è un nostro messaggio\n  const testo = String(m.snippet ?? m.text ?? '');\n  out[l.id] = {\n    id: l.id,\n    stato: OPTOUT.test(testo) ? 'opt_out' : 'risposto',\n    data_risposta: new Date().toISOString(),\n    ultima_risposta: testo.slice(0, 300),\n  };\n}\nreturn Object.values(out).map((json) => ({ json }));\n"
+      },
+      "id": "ee815e17-502d-48e4-b451-539fdc74e608",
+      "name": "Abbina risposte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "569f3c23-e7a9-4c65-9903-fb22ec18fa7e",
+      "name": "Aggiorna Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 04 · Risposte\nOgni 15 minuti guarda le mail in arrivo: se una appartiene a un thread di un lead, lo segna **risposto** (o **opt_out** se chiede di non essere più contattato). Gli opt-out non vengono mai più ricontattati.",
+        "width": 520,
+        "height": 200
+      },
+      "id": "322d86b2-ac06-4736-940f-3b683911c934",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -300
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Leggi Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Config": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Leggi Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Lead": {
+      "main": [
+        [
+          {
+            "node": "Abbina risposte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abbina risposte": {
+      "main": [
+        [
+          {
+            "node": "Aggiorna Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}

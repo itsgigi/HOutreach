@@ -1,0 +1,319 @@
+{
+  "name": "Hotel Olimpia · 02 Bozze mail",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "15 8-20 * * *"
+            }
+          ]
+        }
+      },
+      "id": "f711d584-bdcc-48ab-bab6-f81ea72f37b9",
+      "name": "Ogni ora",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "olimpia-bozze",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "0ba2e3ec-5d23-43ff-9bf1-28ea6fb25c2b",
+      "name": "Dashboard: bozze ora",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "webhookId": "5a1f16b9-3adf-4791-afb3-2be21971fba4"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Config"
+        },
+        "options": {}
+      },
+      "id": "9caa0e9c-f5ef-4507-9e84-edb10479748f",
+      "name": "Leggi Config",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Trasforma il tab \"Config\" (colonne: chiave | valore) in un unico oggetto.\nconst cfg = {};\nfor (const it of $input.all()) {\n  const k = String(it.json.chiave ?? '').trim();\n  if (k) cfg[k] = it.json.valore ?? '';\n}\nconst num = (k, d) => {\n  const v = parseFloat(String(cfg[k] ?? '').replace(',', '.'));\n  return Number.isFinite(v) ? v : d;\n};\nreturn [{\n  json: {\n    ...cfg,\n    hotel_nome: cfg.hotel_nome || 'Hotel Olimpia',\n    hotel_citta: cfg.hotel_citta || 'Avezzano',\n    hotel_lat: num('hotel_lat', 42.0311),\n    hotel_lon: num('hotel_lon', 13.4258),\n    raggio_km: num('raggio_km', 50),\n    mesi_orizzonte: num('mesi_orizzonte', 6),\n    punteggio_minimo: num('punteggio_minimo', 5),\n    sconto_percentuale: num('sconto_percentuale', 10),\n    giorni_followup: num('giorni_followup', 7),\n    giorni_blocco_contatto: num('giorni_blocco_contatto', 60),\n    max_bozze_per_run: num('max_bozze_per_run', 15),\n    max_invii_per_run: num('max_invii_per_run', 10),\n    prefisso_codice: cfg.prefisso_codice || 'OLIMPIA',\n    modello_estrazione: cfg.modello_estrazione || 'claude-sonnet-5-5',\n    modello_bozze: cfg.modello_bozze || 'claude-sonnet-5-5',\n  },\n}];\n"
+      },
+      "id": "bb96936e-afdf-4889-9f89-bdc7e6a26323",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead"
+        },
+        "options": {}
+      },
+      "id": "c964895f-5494-41e6-85c9-b67c858bcffc",
+      "name": "Leggi Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prende i lead \"nuovi\" e prepara la richiesta per scrivere la mail.\nconst cfg = $('Config').first().json;\nconst lead = $input.all().map((i) => i.json)\n  .filter((l) => l.id && l.stato === 'nuovo' && l.email_contatto)\n  .slice(0, cfg.max_bozze_per_run);\n\nconst codice = (l) => {\n  const pezzo = String(l.evento ?? '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '')\n    .replace(/\\b(\\d+\\S*|TROFEO|GARA|EDIZIONE|DI|DEL|DELLA|DEI|IL|LA|LE|E)\\b/g, ' ')\n    .replace(/[^A-Z]/g, '').slice(0, 6);\n  const anno = String(l.data_inizio ?? '').slice(2, 4);\n  return `${cfg.prefisso_codice}-${pezzo || 'EVENTO'}${anno}`;\n};\n\nconst sistema = `Scrivi email commerciali brevi e cortesi per conto dell'${cfg.hotel_nome} di ${cfg.hotel_citta}.\nDestinatario: l'organizzatore di un evento (non i partecipanti). Obiettivo: proporre una convenzione per partecipanti, atleti, staff, tecnici o relatori dell'evento.\n\nInformazioni sull'hotel (usa SOLO queste, non inventare servizi, prezzi o distanze in minuti):\n${cfg.hotel_info || '-'}\n\nRegole:\n- Italiano, tono professionale e caldo, dare del Lei o del voi a seconda del contesto (associazione/società: \"voi\").\n- Massimo 130 parole nel corpo.\n- Cita l'evento per nome e le date, e la distanza in km dall'hotel se fornita.\n- Offri il ${cfg.sconto_percentuale}% di sconto con il codice indicato, valido per le notti dell'evento, e la disponibilità a preparare un preventivo per gruppi.\n- Chiedi di girare la proposta a partecipanti/staff o di inserirla tra gli alloggi consigliati.\n- Niente firma, niente saluti finali con nome: li aggiungo io. Niente oggetto nel corpo.\n- Oggetto breve, specifico, senza punti esclamativi.\n${cfg.istruzioni_extra_bozze ? `\\nIstruzioni aggiuntive:\\n${cfg.istruzioni_extra_bozze}\\n` : ''}\nRispondi SOLO con <json>{\"oggetto\":\"\",\"corpo\":\"\"}</json>`;\n\nreturn lead.map((l) => {\n  const cod = codice(l);\n  const dati = [\n    `Evento: ${l.evento}`,\n    `Tipo: ${l.tipo || '-'}`,\n    `Date: ${l.data_inizio}${l.data_fine && l.data_fine !== l.data_inizio ? ' - ' + l.data_fine : ''}`,\n    `Luogo: ${l.comune || '-'} (${l.distanza_km !== '' ? l.distanza_km + ' km dall\\'hotel' : 'distanza non nota'})`,\n    `Organizzatore: ${l.organizzatore || '-'}`,\n    `Persone che potrebbero dormire fuori (stima): ${l.partecipanti_stimati || 'non nota'}`,\n    `Perché è rilevante: ${l.motivazione || '-'}`,\n    `Codice sconto: ${cod}`,\n  ].join('\\n');\n  return {\n    json: {\n      id: l.id,\n      codice_sconto: cod,\n      richiesta: {\n        model: cfg.modello_bozze,\n        max_tokens: 1500,\n        system: sistema,\n        messages: [{ role: 'user', content: dati }],\n      },\n    },\n  };\n});\n"
+      },
+      "id": "6dfcfc45-5c5e-404c-8c94-2e27eed44071",
+      "name": "Da bozzare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.richiesta) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          },
+          "timeout": 300000
+        }
+      },
+      "id": "83bce91e-d594-4aae-8bd1-3b9542d938eb",
+      "name": "Claude: scrivi mail",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Estrae oggetto e corpo, aggiunge firma e riga di opt-out, prepara l'aggiornamento del lead.\nconst cfg = $('Config').first().json;\nconst src = $('Da bozzare').all();\n\nreturn $input.all().map((it, i) => {\n  const l = src[i].json;\n  const r = it.json ?? {};\n  try {\n    if (r.error || !Array.isArray(r.content)) throw new Error(JSON.stringify(r.error ?? r).slice(0, 200));\n    const testo = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\\n');\n    const m = testo.match(/<json>([\\s\\S]*?)<\\/json>/);\n    const d = JSON.parse((m ? m[1] : testo.slice(testo.indexOf('{'), testo.lastIndexOf('}') + 1)).trim());\n    const corpo = [String(d.corpo).trim(), '', String(cfg.firma_email ?? '').trim(), '', String(cfg.riga_optout ?? '').trim()]\n      .join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n    return { json: { id: l.id, stato: 'da_approvare', codice_sconto: l.codice_sconto, oggetto: String(d.oggetto).trim(), corpo } };\n  } catch (e) {\n    return { json: { id: l.id, stato: 'errore_bozza', note: 'Bozza non generata: ' + String(e.message ?? e).slice(0, 200) } };\n  }\n});\n"
+      },
+      "id": "dac41bd5-49ed-4e4a-82ee-e04205fd339e",
+      "name": "Salva bozza",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "06e147a9-cb07-43f1-8d0c-1b52b7135e4e",
+      "name": "Aggiorna Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 02 · Bozze\nPer ogni lead con stato **nuovo** scrive oggetto e corpo della mail, genera il codice sconto e mette lo stato a **da_approvare**.\n\nNel foglio puoi correggere oggetto/corpo a mano, poi scrivi **SI** nella colonna `approvato`.",
+        "width": 520,
+        "height": 220
+      },
+      "id": "fbd809f8-247f-4e7e-84e3-29d48bd0e322",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -320
+      ]
+    }
+  ],
+  "connections": {
+    "Ogni ora": {
+      "main": [
+        [
+          {
+            "node": "Leggi Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Config": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Leggi Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Lead": {
+      "main": [
+        [
+          {
+            "node": "Da bozzare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Da bozzare": {
+      "main": [
+        [
+          {
+            "node": "Claude: scrivi mail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude: scrivi mail": {
+      "main": [
+        [
+          {
+            "node": "Salva bozza",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salva bozza": {
+      "main": [
+        [
+          {
+            "node": "Aggiorna Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dashboard: bozze ora": {
+      "main": [
+        [
+          {
+            "node": "Leggi Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}

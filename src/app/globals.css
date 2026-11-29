@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f6f3ec;
+  --color-card: #fffdf8;
+  --color-ink: #1d2330;
+  --color-muted: #6b6f78;
+  --color-line: #e4dfd3;
+  --color-navy: #1f3a5f;
+  --color-navy-soft: #e6ecf4;
+  --color-amber: #b7791f;
+  --color-amber-soft: #fbf1dc;
+  --color-ok: #2f6b4f;
+  --color-ok-soft: #e3f0e8;
+  --color-bad: #a23b2a;
+  --color-bad-soft: #f8e4df;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+@utility field {
+  @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none transition focus:border-navy focus:ring-2 focus:ring-navy/15;
+}
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary { @apply btn bg-navy text-white hover:bg-navy/90; }
+@utility btn-ghost { @apply btn border border-line bg-white text-ink hover:bg-paper; }
+@utility btn-danger { @apply btn border border-bad/20 bg-white text-bad hover:bg-bad-soft; }
+@utility label { @apply mb-1 block text-xs font-medium uppercase tracking-wide text-muted; }

@@ -1,0 +1,628 @@
+{
+  "name": "Hotel Olimpia · 01 Discovery eventi",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "c44c2aaf-2b7d-415b-96aa-373d4f64e2b6",
+      "name": "Ogni lunedì 7:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "olimpia-discovery",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "1458919c-6b19-417e-a058-01954d099f36",
+      "name": "Dashboard: cerca ora",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "webhookId": "994a864a-0408-4c0b-9c02-24af190675af"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Config"
+        },
+        "options": {}
+      },
+      "id": "57105061-91c1-427c-aa64-66a9c6de44e2",
+      "name": "Leggi Config",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Trasforma il tab \"Config\" (colonne: chiave | valore) in un unico oggetto.\nconst cfg = {};\nfor (const it of $input.all()) {\n  const k = String(it.json.chiave ?? '').trim();\n  if (k) cfg[k] = it.json.valore ?? '';\n}\nconst num = (k, d) => {\n  const v = parseFloat(String(cfg[k] ?? '').replace(',', '.'));\n  return Number.isFinite(v) ? v : d;\n};\nreturn [{\n  json: {\n    ...cfg,\n    hotel_nome: cfg.hotel_nome || 'Hotel Olimpia',\n    hotel_citta: cfg.hotel_citta || 'Avezzano',\n    hotel_lat: num('hotel_lat', 42.0311),\n    hotel_lon: num('hotel_lon', 13.4258),\n    raggio_km: num('raggio_km', 50),\n    mesi_orizzonte: num('mesi_orizzonte', 6),\n    punteggio_minimo: num('punteggio_minimo', 5),\n    sconto_percentuale: num('sconto_percentuale', 10),\n    giorni_followup: num('giorni_followup', 7),\n    giorni_blocco_contatto: num('giorni_blocco_contatto', 60),\n    max_bozze_per_run: num('max_bozze_per_run', 15),\n    max_invii_per_run: num('max_invii_per_run', 10),\n    prefisso_codice: cfg.prefisso_codice || 'OLIMPIA',\n    modello_estrazione: cfg.modello_estrazione || 'claude-sonnet-5-5',\n    modello_bozze: cfg.modello_bozze || 'claude-sonnet-5-5',\n  },\n}];\n"
+      },
+      "id": "37c02373-dc46-4c2a-89fa-bfca934fb5b3",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Fonti"
+        },
+        "options": {}
+      },
+      "id": "00d1e6ca-4ed4-4217-8764-3fb18c1aeef0",
+      "name": "Leggi Fonti",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Per ogni fonte attiva costruisce la richiesta all'API di Claude.\n// Claude legge la pagina (web_fetch) o fa ricerche (web_search) ed estrae gli eventi in JSON.\nconst cfg = $('Config').first().json;\nconst oggi = new Date();\nconst fine = new Date(oggi);\nfine.setMonth(fine.getMonth() + cfg.mesi_orizzonte);\nconst iso = (d) => d.toISOString().slice(0, 10);\nconst MESI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio',\n  'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];\n\n// Segnaposto utilizzabili nelle query del tab Fonti\nconst sost = (s) => String(s ?? '')\n  .replaceAll('{anno}', String(oggi.getFullYear()))\n  .replaceAll('{anno_prossimo}', String(oggi.getFullYear() + 1))\n  .replaceAll('{mese}', MESI[oggi.getMonth()])\n  .replaceAll('{mese_prossimo}', MESI[(oggi.getMonth() + 1) % 12])\n  .replaceAll('{mese_dopo}', MESI[(oggi.getMonth() + 2) % 12]);\n\nconst attiva = (v) => v === true ||\n  ['true', 'vero', 'si', 'sì', '1', 'x', 'yes'].includes(String(v ?? '').trim().toLowerCase());\n\nconst sistema = `Sei un assistente commerciale dell'${cfg.hotel_nome} di ${cfg.hotel_citta} (Abruzzo).\nIl tuo compito: trovare eventi che porteranno persone da fuori zona e che quindi avranno bisogno di dormire vicino a ${cfg.hotel_citta}, e il contatto dell'ORGANIZZATORE (associazione, società sportiva, sci club, produzione dello spettacolo, segreteria del congresso, ente, azienda).\n\nOggi è ${iso(oggi)}. Considera solo eventi tra ${iso(oggi)} e ${iso(fine)}, entro circa ${cfg.raggio_km} km da ${cfg.hotel_citta}.\n\nRegole:\n- Non inventare nulla. Se un dato non c'è, lascia \"\" o null.\n- Email: solo indirizzi pubblicati dall'organizzatore per l'evento o per l'organizzazione. Mai email di partecipanti o privati non legati all'organizzazione. Se l'email non c'è ma c'è una pagina contatti, mettila in url_contatto.\n- Date in formato YYYY-MM-DD. Se è un evento ricorrente (es. stagione teatrale), crea un elemento per ogni data rilevante.\n- lat/lon: coordinate approssimative del comune o della località dell'evento.\n- pernottamento_probabile (0-10): alto per eventi su più giorni, gare con atleti/squadre da altre regioni, troupe e tecnici di spettacoli in tournée, congressi con relatori da fuori, raduni, fiere con espositori; basso per sagre, feste patronali, eventi con pubblico solo locale.\n- partecipanti_stimati: numero di persone che potrebbero dormire fuori (atleti+staff, troupe, relatori, espositori), non il pubblico.\n- In nuove_fonti segnala URL di calendari/elenchi ricorrenti che hai incontrato e che varrebbe la pena monitorare ogni settimana (massimo 3).\n${cfg.istruzioni_extra_estrazione ? `\\nIstruzioni aggiuntive:\\n${cfg.istruzioni_extra_estrazione}\\n` : ''}\nAlla fine rispondi SOLO con un blocco <json>...</json> in questo formato:\n<json>{\"eventi\":[{\"nome\":\"\",\"tipo\":\"sport|spettacolo|congresso|fiera|raduno|formazione|altro\",\"data_inizio\":\"YYYY-MM-DD\",\"data_fine\":\"YYYY-MM-DD\",\"comune\":\"\",\"lat\":0,\"lon\":0,\"organizzatore\":\"\",\"email_contatto\":\"\",\"url_contatto\":\"\",\"url_evento\":\"\",\"partecipanti_stimati\":null,\"pernottamento_probabile\":0,\"motivazione\":\"una frase\"}],\"nuove_fonti\":[{\"url\":\"\",\"motivo\":\"\"}]}</json>\nSe non trovi nulla: <json>{\"eventi\":[],\"nuove_fonti\":[]}</json>`;\n\nconst fonti = $input.all().map((i) => i.json).filter((f) => f.id && attiva(f.attiva));\n\nreturn fonti.map((f) => {\n  const tipo = String(f.tipo ?? '').trim().toLowerCase();\n  const valore = sost(f.valore);\n  const compito = tipo === 'ricerca'\n    ? `Fai ricerche web partendo da questa query (puoi riformularla e fare più ricerche): \"${valore}\". Apri le pagine più promettenti, anche PDF di regolamenti o programmi, per trovare date e contatti degli organizzatori.`\n    : `Apri e leggi questa pagina: ${valore}\\nSe contiene link a dettagli, regolamenti o PDF di eventi pertinenti, aprine al massimo 3 per trovare date e contatti.`;\n  return {\n    json: {\n      fonte_id: String(f.id),\n      fonte_valore: valore,\n      richiesta: {\n        model: cfg.modello_estrazione,\n        max_tokens: 8000,\n        system: sistema,\n        tools: [\n          { type: 'web_search_20250305', name: 'web_search', max_uses: 5 },\n          { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: 6, max_content_tokens: 30000 },\n        ],\n        messages: [{\n          role: 'user',\n          content: `${compito}\\n\\nCategoria fonte: ${f.categoria || '-'}\\nNote: ${f.note || '-'}`,\n        }],\n      },\n    },\n  };\n});\n"
+      },
+      "id": "0f369a4b-3ee6-44d5-9ae6-0da8816700af",
+      "name": "Prepara richieste",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "anthropic-beta",
+              "value": "web-fetch-2025-09-10"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.richiesta) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          },
+          "timeout": 300000
+        }
+      },
+      "id": "8655e424-1b6b-4b92-ab84-8d92f5886ece",
+      "name": "Claude: cerca eventi",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Legge le risposte di Claude (una per fonte, stesso ordine di \"Prepara richieste\")\n// ed emette: un item per evento, uno per fonte suggerita, e sempre un item \"meta\" con le statistiche.\nconst prep = $('Prepara richieste').all();\nconst out = [];\nconst meta = {};\n\nconst estraiJson = (testo) => {\n  const m = testo.match(/<json>([\\s\\S]*?)<\\/json>/) || testo.match(/```json([\\s\\S]*?)```/);\n  let s = m ? m[1] : testo;\n  if (!m) {\n    const a = s.indexOf('{');\n    const b = s.lastIndexOf('}');\n    if (a >= 0 && b > a) s = s.slice(a, b + 1);\n  }\n  return JSON.parse(s.trim());\n};\n\n$input.all().forEach((it, i) => {\n  const fid = prep[i]?.json?.fonte_id ?? `sconosciuta_${i}`;\n  meta[fid] = { eventi: 0, errore: '' };\n  const r = it.json ?? {};\n  if (r.error || !Array.isArray(r.content)) {\n    const e = r.error ?? r;\n    meta[fid].errore = (typeof e === 'string' ? e : JSON.stringify(e)).slice(0, 300);\n    return;\n  }\n  const testo = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\\n');\n  let dati;\n  try {\n    dati = estraiJson(testo);\n  } catch (e) {\n    meta[fid].errore = 'Risposta senza JSON valido: ' + testo.slice(0, 200);\n    return;\n  }\n  for (const ev of Array.isArray(dati.eventi) ? dati.eventi : []) {\n    out.push({ json: { _tipo: 'evento', fonte_id: fid, ...ev } });\n    meta[fid].eventi++;\n  }\n  for (const s of Array.isArray(dati.nuove_fonti) ? dati.nuove_fonti : []) {\n    if (s && s.url) out.push({ json: { _tipo: 'fonte', fonte_id: fid, url: s.url, motivo: s.motivo ?? '' } });\n  }\n});\n\nout.push({ json: { _tipo: 'meta', meta } });\nreturn out;\n"
+      },
+      "id": "04c86c9e-8889-4de7-b65a-07cea1a0e686",
+      "name": "Parse eventi",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead"
+        },
+        "options": {}
+      },
+      "id": "a37e922d-7472-4979-baf4-1c118033ef4b",
+      "name": "Leggi Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Fonti_suggerite"
+        },
+        "options": {}
+      },
+      "id": "1e4e3a23-4840-486a-9f9f-ce07574394c0",
+      "name": "Leggi Fonti suggerite",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Cuore della logica: filtra, deduplica e smista gli eventi.\n// Output: item con _dest = lead | scarto | suggerita | stats\nconst cfg = $('Config').first().json;\nconst items = $('Parse eventi').all().map((i) => i.json);\nconst leadEsistenti = $('Leggi Lead').all().map((i) => i.json).filter((l) => l.id);\nconst fontiEsistenti = $('Leggi Fonti').all().map((i) => i.json);\nconst suggEsistenti = $('Leggi Fonti suggerite').all().map((i) => i.json);\n\nconst ora = new Date();\nconst oggi = new Date(ora.getFullYear(), ora.getMonth(), ora.getDate());\nconst limite = new Date(oggi);\nlimite.setMonth(limite.getMonth() + cfg.mesi_orizzonte);\nconst isoD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;\nconst adesso = ora.toISOString();\n\n// Accetta YYYY-MM-DD, DD/MM/YYYY, ISO completo, numero seriale di Sheets\nconst parseData = (v) => {\n  if (v === null || v === undefined || v === '') return null;\n  if (typeof v === 'number') return new Date(Date.UTC(1899, 11, 30) + v * 86400000);\n  const s = String(v).trim();\n  let m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})/);\n  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);\n  m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})/);\n  if (m) return new Date(+m[3], +m[2] - 1, +m[1]);\n  const d = new Date(s);\n  return isNaN(d) ? null : d;\n};\nconst norm = (s) => String(s ?? '').toLowerCase()\n  .normalize('NFD').replace(/[̀-ͯ]/g, '')\n  .replace(/\\b(\\d+\\s*[°ªa]?\\s*(edizione|ed\\.)?|edizione|trofeo|gara|20\\d\\d)\\b/g, ' ')\n  .replace(/[^a-z0-9]+/g, ' ').trim();\nconst slug = (s) => norm(s).replace(/\\s+/g, '-');\nconst kmDa = (lat, lon) => {\n  const R = 6371, rad = (x) => (x * Math.PI) / 180;\n  const dLat = rad(lat - cfg.hotel_lat), dLon = rad(lon - cfg.hotel_lon);\n  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(cfg.hotel_lat)) * Math.cos(rad(lat)) * Math.sin(dLon / 2) ** 2;\n  return 2 * R * Math.asin(Math.sqrt(a));\n};\nconst emailOk = (e) => /^[^\\s@<>]+@[^\\s@<>]+\\.[a-z]{2,}$/i.test(e);\nconst normUrl = (u) => String(u ?? '').trim().toLowerCase().replace(/^https?:\\/\\/(www\\.)?/, '').replace(/\\/+$/, '');\n\n// Indici sullo storico\nconst idVisti = new Set(leadEsistenti.map((l) => String(l.id)));\nconst chiaviViste = new Set(leadEsistenti.map((l) => `${norm(l.evento)}|${isoD(parseData(l.data_inizio) ?? new Date(0))}`));\nconst perEmail = {};\nfor (const l of leadEsistenti) {\n  const e = String(l.email_contatto ?? '').trim().toLowerCase();\n  if (!e) continue;\n  const p = perEmail[e] ?? { optout: false, ultimoInvio: null };\n  if (l.stato === 'opt_out') p.optout = true;\n  const di = parseData(l.data_invio);\n  if (di && (!p.ultimoInvio || di > p.ultimoInvio)) p.ultimoInvio = di;\n  perEmail[e] = p;\n}\nconst urlFonti = new Set([...fontiEsistenti.map((f) => normUrl(f.valore)), ...suggEsistenti.map((s) => normUrl(s.url))]);\n\nconst out = [];\nconst leadPerFonte = {};\n\nfor (const ev of items.filter((x) => x._tipo === 'evento')) {\n  const di = parseData(ev.data_inizio);\n  const df = parseData(ev.data_fine) ?? di;\n  const lat = parseFloat(ev.lat), lon = parseFloat(ev.lon);\n  const dist = Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0) ? Math.round(kmDa(lat, lon)) : null;\n  const punteggio = parseFloat(ev.pernottamento_probabile) || 0;\n  let email = String(ev.email_contatto ?? '').trim().toLowerCase().replace(/^mailto:/, '');\n  if (email && !emailOk(email)) email = '';\n\n  const base = {\n    trovato_il: adesso, fonte_id: ev.fonte_id, evento: ev.nome ?? '',\n    data_inizio: di ? isoD(di) : String(ev.data_inizio ?? ''), comune: ev.comune ?? '',\n    distanza_km: dist ?? '',\n  };\n\n  // Doppioni (già in Lead o già visti in questo run): nessun log, sarebbero ripetuti ogni settimana\n  const chiave = di ? `${norm(ev.nome)}|${isoD(di)}` : null;\n  const id = di ? `${slug(ev.nome).slice(0, 40)}_${isoD(di)}` : null;\n  if (id && (idVisti.has(id) || chiaviViste.has(chiave))) continue;\n\n  let motivo = null;\n  if (!ev.nome) motivo = 'nome mancante';\n  else if (!di) motivo = 'data mancante o non leggibile';\n  else if (df < oggi) motivo = 'evento già passato';\n  else if (di > limite) motivo = 'oltre l\\'orizzonte temporale';\n  else if (dist === null) motivo = 'posizione sconosciuta';\n  else if (dist > cfg.raggio_km) motivo = `fuori raggio (${dist} km)`;\n  else if (punteggio < cfg.punteggio_minimo) motivo = `pernottamento improbabile (${punteggio}/10)`;\n\n  if (!motivo && email) {\n    const p = perEmail[email];\n    if (p?.optout) motivo = 'organizzatore ha chiesto di non essere contattato';\n    else if (p?.ultimoInvio && (ora - p.ultimoInvio) / 86400000 < cfg.giorni_blocco_contatto) motivo = 'organizzatore contattato di recente';\n  }\n\n  if (motivo) {\n    if (id) { idVisti.add(id); chiaviViste.add(chiave); } // evita doppioni di scarto nello stesso run\n    out.push({ json: { _dest: 'scarto', ...base, motivo } });\n    continue;\n  }\n\n  idVisti.add(id);\n  chiaviViste.add(chiave);\n  leadPerFonte[ev.fonte_id] = (leadPerFonte[ev.fonte_id] ?? 0) + 1;\n  out.push({\n    json: {\n      _dest: 'lead',\n      id,\n      stato: email ? 'nuovo' : 'senza_email',\n      approvato: '',\n      punteggio,\n      evento: ev.nome,\n      tipo: ev.tipo ?? '',\n      data_inizio: isoD(di),\n      data_fine: df ? isoD(df) : isoD(di),\n      comune: ev.comune ?? '',\n      distanza_km: dist,\n      organizzatore: ev.organizzatore ?? '',\n      email_contatto: email,\n      url_contatto: ev.url_contatto ?? '',\n      url_evento: ev.url_evento ?? '',\n      partecipanti_stimati: ev.partecipanti_stimati ?? '',\n      motivazione: ev.motivazione ?? '',\n      fonte_id: ev.fonte_id,\n      trovato_il: adesso,\n    },\n  });\n}\n\nfor (const s of items.filter((x) => x._tipo === 'fonte')) {\n  const u = normUrl(s.url);\n  if (!u || urlFonti.has(u)) continue;\n  urlFonti.add(u);\n  out.push({ json: { _dest: 'suggerita', trovato_il: adesso, da_fonte: s.fonte_id, url: s.url, motivo: s.motivo ?? '' } });\n}\n\nconst meta = items.find((x) => x._tipo === 'meta')?.meta ?? {};\nfor (const [fid, m] of Object.entries(meta)) {\n  out.push({\n    json: {\n      _dest: 'stats', id: fid, ultimo_run: adesso,\n      eventi_ultimo_run: m.eventi, lead_ultimo_run: leadPerFonte[fid] ?? 0,\n      errore_ultimo_run: m.errore ?? '',\n    },\n  });\n}\nreturn out;\n"
+      },
+      "id": "a5a697da-2bf5-44b5-b4ef-18c1cec9c7ef",
+      "name": "Classifica",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter((i) => i.json._dest === 'lead')\n  .map((i) => { const { _dest, ...r } = i.json; return { json: r }; });\n"
+      },
+      "id": "e48f42e8-eeb8-42ae-9c23-4f7b4abe6f60",
+      "name": "Solo lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter((i) => i.json._dest === 'scarto')\n  .map((i) => { const { _dest, ...r } = i.json; return { json: r }; });\n"
+      },
+      "id": "eeadba9d-bc0e-4925-bb5b-a815035a2bde",
+      "name": "Solo scarti",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter((i) => i.json._dest === 'suggerita')\n  .map((i) => { const { _dest, ...r } = i.json; return { json: r }; });\n"
+      },
+      "id": "e2c76e42-64ce-43b0-bec6-5ff95d6da7d1",
+      "name": "Solo fonti suggerite",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter((i) => i.json._dest === 'stats')\n  .map((i) => { const { _dest, ...r } = i.json; return { json: r }; });\n"
+      },
+      "id": "a26896a4-b51e-4719-8026-0955616535b4",
+      "name": "Solo statistiche",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "cfb6f1e3-fc91-4c2e-ac88-57fb1a9ef232",
+      "name": "Aggiungi a Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Scarti"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "3916a437-39d1-49df-b43d-1430ac080043",
+      "name": "Aggiungi a Scarti",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Fonti_suggerite"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "5de2e54c-6114-4b29-b4f7-3908792c726d",
+      "name": "Aggiungi a Fonti suggerite",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ID_DEL_TUO_GOOGLE_SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Fonti"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "fb85aad8-ef12-40a3-8035-de1f1fe3f868",
+      "name": "Aggiorna statistiche Fonti",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 01 · Discovery eventi\nOgni lunedì legge il tab **Fonti**, chiede a Claude di leggere le pagine o fare ricerche, filtra per date/raggio/punteggio, toglie i doppioni e scrive:\n- nuovi lead in **Lead**\n- eventi scartati (con motivo) in **Scarti**\n- nuove fonti proposte in **Fonti_suggerite**\n- statistiche per fonte in **Fonti**\n\nPer migliorare: aggiungi righe in Fonti, modifica `istruzioni_extra_estrazione` in Config.",
+        "width": 600,
+        "height": 300
+      },
+      "id": "0486e6f9-ef3b-49b3-9d80-aeb34163afd0",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -420
+      ]
+    }
+  ],
+  "connections": {
+    "Ogni lunedì 7:00": {
+      "main": [
+        [
+          {
+            "node": "Leggi Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Config": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Leggi Fonti",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Fonti": {
+      "main": [
+        [
+          {
+            "node": "Prepara richieste",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepara richieste": {
+      "main": [
+        [
+          {
+            "node": "Claude: cerca eventi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude: cerca eventi": {
+      "main": [
+        [
+          {
+            "node": "Parse eventi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse eventi": {
+      "main": [
+        [
+          {
+            "node": "Leggi Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Lead": {
+      "main": [
+        [
+          {
+            "node": "Leggi Fonti suggerite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leggi Fonti suggerite": {
+      "main": [
+        [
+          {
+            "node": "Classifica",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dashboard: cerca ora": {
+      "main": [
+        [
+          {
+            "node": "Leggi Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classifica": {
+      "main": [
+        [
+          {
+            "node": "Solo lead",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Solo scarti",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Solo fonti suggerite",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Solo statistiche",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo lead": {
+      "main": [
+        [
+          {
+            "node": "Aggiungi a Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo scarti": {
+      "main": [
+        [
+          {
+            "node": "Aggiungi a Scarti",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo fonti suggerite": {
+      "main": [
+        [
+          {
+            "node": "Aggiungi a Fonti suggerite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo statistiche": {
+      "main": [
+        [
+          {
+            "node": "Aggiorna statistiche Fonti",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}

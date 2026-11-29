@@ -1,0 +1,76 @@
+import "server-only";
+import { JWT } from "google-auth-library";
+import { demoStore } from "./demo-data";
+
+export type Row = Record<string, string> & { _row: string };
+export type Table = { headers: string[]; rows: Row[] };
+
+export const isDemo = () => process.env.DEMO === "1" || !process.env.SHEET_ID;
+
+let client: JWT | null = null;
+function auth() {
+  if (!client) {
+    client = new JWT({
+      email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      key: (process.env.GOOGLE_PRIVATE_KEY ?? "").replace(/\\n/g, "\n"),
+      scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+    });
+  }
+  return client;
+}
+
+const BASE = () => `https://sheets.googleapis.com/v4/spreadsheets/${process.env.SHEET_ID}`;
+const q = (tab: string) => `'${tab.replace(/'/g, "''")}'`;
+
+async function api(path: string, init?: RequestInit) {
+  const { token } = await auth().getAccessToken();
+  const res = await fetch(BASE() + path, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Google Sheets ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return res.json();
+}
+
+function colLetter(i: number) {
+  let s = "";
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+
+export async function readTab(tab: string): Promise<Table> {
+  if (isDemo()) return demoStore.read(tab);
+  const data = await api(`/values/${encodeURIComponent(q(tab))}?valueRenderOption=FORMATTED_VALUE`);
+  const values: string[][] = data.values ?? [];
+  const headers = (values[0] ?? []).map((h) => String(h).trim());
+  const rows = values.slice(1).map((r, i) => {
+    const o: Row = { _row: String(i + 2) } as Row;
+    headers.forEach((h, j) => (o[h] = r[j] === undefined ? "" : String(r[j])));
+    return o;
+  });
+  return { headers, rows };
+}
+
+/** Aggiorna le colonne indicate della riga in cui keyCol === keyVal. */
+export async function updateRow(tab: string, keyCol: string, keyVal: string, patch: Record<string, string>) {
+  if (isDemo()) return demoStore.update(tab, keyCol, keyVal, patch);
+  const { headers, rows } = await readTab(tab);
+  const row = rows.find((r) => r[keyCol] === keyVal);
+  if (!row) throw new Error(`Riga non trovata in ${tab}: ${keyVal}`);
+  const data = Object.entries(patch)
+    .filter(([k]) => headers.includes(k))
+    .map(([k, v]) => ({ range: `${q(tab)}!${colLetter(headers.indexOf(k))}${row._row}`, values: [[v]] }));
+  if (!data.length) return;
+  await api(`/values:batchUpdate`, { method: "POST", body: JSON.stringify({ valueInputOption: "RAW", data }) });
+}
+
+export async function appendRow(tab: string, obj: Record<string, string>) {
+  if (isDemo()) return demoStore.append(tab, obj);
+  const { headers } = await readTab(tab);
+  const values = [headers.map((h) => obj[h] ?? "")];
+  await api(`/values/${encodeURIComponent(q(tab) + "!A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+    method: "POST",
+    body: JSON.stringify({ values }),
+  });
+}
