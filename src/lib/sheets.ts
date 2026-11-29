@@ -118,9 +118,18 @@ export async function updateRow(tab: string, keyCol: string, keyVal: string, pat
 }
 
 export async function appendRow(tab: string, obj: Record<string, string>) {
-  if (isDemo()) return demoStore.append(tab, obj);
+  return appendRows(tab, [obj]);
+}
+
+export async function appendRows(tab: string, objs: Record<string, unknown>[]) {
+  if (!objs.length) return;
+  const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+  if (isDemo()) {
+    for (const o of objs) demoStore.append(tab, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, str(v)])));
+    return;
+  }
   const { headers } = await readTab(tab);
-  const values = [headers.map((h) => obj[h] ?? "")];
+  const values = objs.map((o) => headers.map((h) => str(o[h])));
   await api(`/values/${encodeURIComponent(q(tab) + "!A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
     method: "POST",
     body: JSON.stringify({ values }),

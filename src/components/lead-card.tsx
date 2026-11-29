@@ -72,9 +72,9 @@ export function ApprovalCard({ l }: { l: Lead }) {
         </div>
         <Flash state={state} />
         <div className="flex flex-wrap gap-2 pt-1">
-          <SubmitButton name="intent" value="approva" pendingText="Approvo…">✓ Approva e invia</SubmitButton>
+          <SubmitButton name="intent" value="approva" pendingText="Invio…">✓ Approva e invia</SubmitButton>
           <SubmitButton name="intent" value="salva" className="btn-ghost" pendingText="Salvo…">Salva modifiche</SubmitButton>
-          <SubmitButton name="intent" value="rigenera" className="btn-ghost" pendingText="…">↻ Rigenera</SubmitButton>
+          <SubmitButton name="intent" value="rigenera" className="btn-ghost" pendingText="Scrivo…">↻ Rigenera</SubmitButton>
           <SubmitButton name="intent" value="scarta" className="btn-danger ml-auto" pendingText="…">Scarta</SubmitButton>
         </div>
       </form>
@@ -97,7 +97,7 @@ export function MissingEmailCard({ l }: { l: Lead }) {
         <input type="hidden" name="id" value={l.id} />
         <input name="email_contatto" type="email" required placeholder="email dell'organizzatore" className="field" />
         <div className="flex gap-2">
-          <SubmitButton name="intent" value="aggiungi_email" pendingText="…">Aggiungi</SubmitButton>
+          <SubmitButton name="intent" value="aggiungi_email" pendingText="Scrivo la bozza…">Aggiungi</SubmitButton>
           <SubmitButton name="intent" value="scarta" className="btn-danger" pendingText="…">Scarta</SubmitButton>
         </div>
       </form>

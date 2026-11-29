@@ -11,56 +11,32 @@ Interfaccia web per gestire l'automazione n8n dell'Hotel Olimpia. Usa lo **stess
 | **Impostazioni** | Il tab Config come form: sconto, raggio, testi, istruzioni extra per Claude. |
 | **Cerca eventi ora** | Lancia subito il workflow di discovery via webhook. |
 
-Stack: Next.js 16 (App Router, Server Actions), Tailwind 4, Google Sheets API via service account, login Google con lista di email autorizzate. Nessun database.
+Stack: Next.js 16 (App Router, Server Actions, Route Handlers), Tailwind 4, Google Sheets API via service account, login Google con lista di email autorizzate, API di Claude (ricerca web + lettura pagine), SMTP/IMAP per invio e risposte. Nessun database e nessun n8n: tutto gira su Vercel.
 
-## Provarla subito in locale
+## Come lavora
+
+| Cosa | Quando |
+|---|---|
+| **Ricerca eventi** | Ogni notte (cron `/api/cron/discovery`, 04:00 UTC) Claude analizza a turno le fonti attive non lette da 6+ giorni, finché c'è tempo (5 min per esecuzione sul piano Hobby). Con **Cerca eventi ora** le analizzi tutte subito, una alla volta, con l'avanzamento a schermo. |
+| **Bozze** | Scritte subito dopo la ricerca per ogni nuovo lead con email; *Rigenera* e *Aggiungi email* le riscrivono al momento. |
+| **Invio** | Immediato quando premi *Approva e invia*. |
+| **Follow-up e risposte** | Ogni mattina (cron `/api/cron/email`, 07:00 UTC): legge la casella via IMAP, segna *risposto* / *opt_out*, manda un solo promemoria dopo `giorni_followup` giorni. *Controlla risposte* nella pagina Lead lo fa subito. |
+
+## Variabili d'ambiente
+
+Vedi `.env.example`. Oltre a quelle di Google:
+
+- `ANTHROPIC_API_KEY`: chiave da console.anthropic.com.
+- `SMTP_USER` / `SMTP_PASS`: casella da cui partono le mail. Con Gmail serve una **password per le app** (Account Google → Sicurezza → Verifica in due passaggi → Password per le app). Gli stessi dati servono a leggere le risposte via IMAP.
+- `SMTP_HOST`, `SMTP_PORT`, `IMAP_HOST`, `IMAP_PORT`: solo se la casella **non** è Gmail/Google Workspace (default: smtp.gmail.com:465, imap.gmail.com:993).
+- `CRON_SECRET`: stringa casuale (`openssl rand -base64 32`). Vercel la usa per chiamare i cron; senza, i cron rispondono 401.
+
+## Sviluppo
 
 ```bash
 npm install
-DEMO=1 npm run dev
+DEMO=1 npm run dev   # dati finti, niente login né servizi esterni
+npm test             # test della logica (filtri, doppioni, bozze, follow-up, risposte)
 ```
 
-Apri http://localhost:3000. Gira con dati finti in memoria, senza login e senza collegamenti.
-
-## Messa online (circa 30 minuti)
-
-### 1. Google Cloud (un progetto qualsiasi, anche quello che usi per n8n)
-1. **API e servizi → Libreria:** attiva **Google Sheets API**.
-2. **Accesso al foglio.** Vai su *IAM → Account di servizio → Crea*, poi *Chiavi → Aggiungi chiave → JSON*. Dal JSON ti servono `client_email` → `GOOGLE_SERVICE_ACCOUNT_EMAIL` e `private_key` → `GOOGLE_PRIVATE_KEY`.
-3. **Condividi il Google Sheet** con l'email del service account come **Editor**.
-4. **Login.** In *API e servizi → Credenziali → Crea credenziali → ID client OAuth*, tipo *Applicazione web*:
-   - URI di reindirizzamento autorizzato: `https://<tuo-dominio>/api/auth/callback`
-   - Copia ID e secret in `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET`.
-   - Nella *schermata consenso OAuth* va bene "Esterno" in modalità test, aggiungendo come utenti di test le email che devono entrare.
-
-### 2. n8n
-I workflow 01 e 02 aggiornati hanno un nodo **Webhook** ("Dashboard: …").
-1. Crea una credenziale **Header Auth** con nome `x-olimpia-secret` e come valore una stringa casuale. È il tuo `N8N_WEBHOOK_SECRET`.
-2. Assegnala ai due nodi webhook, attiva i workflow e copia gli URL *Production* in `N8N_DISCOVERY_WEBHOOK_URL` e `N8N_BOZZE_WEBHOOK_URL`.
-
-### 3. Vercel
-1. Carica il progetto su un repo GitHub privato e importalo su Vercel.
-2. In *Settings → Environment Variables* inserisci tutte le variabili di `.env.example`, **senza** `DEMO`. Per `GOOGLE_PRIVATE_KEY` incolla la chiave così com'è, con i `\n`.
-3. Deploy. Imposta `APP_URL` con il dominio finale e verifica che coincida con l'URI di reindirizzamento OAuth.
-
-Per dare accesso a qualcuno in hotel: aggiungi la sua email in `ALLOWED_EMAILS` (e tra gli utenti di test OAuth), poi rifai il deploy. Toglierla revoca l'accesso subito.
-
-## Note
-
-- **Sicurezza.** Ogni pagina e ogni azione verifica la sessione lato server (`requireUser`): il `proxy.ts` fa solo il redirect veloce al login. Il cookie è firmato HMAC, `httpOnly`, e dura 30 giorni.
-- **Concorrenza.** Gli aggiornamenti scrivono solo le celle modificate, quindi app e workflow n8n possono lavorare sullo stesso foglio senza sovrascriversi le colonne.
-- **Rigenera.** Rimette il lead in stato `nuovo` e chiama il webhook bozze: la nuova bozza arriva in circa un minuto (ricarica la pagina).
-- La colonna `gestita` nel tab **Fonti_suggerite** serve alla dashboard. Se il tuo foglio è stato creato dal modello precedente, aggiungila a mano come ultima colonna.
-
-## Struttura del repo
-
-```
-/                 dashboard Next.js (root del progetto Vercel)
-n8n/workflows/    i 4 workflow da importare in n8n
-n8n/Hotel_Olimpia_outreach_eventi.xlsx   modello del Google Sheet
-n8n/README.md     setup e uso dell'automazione
-n8n/source/       sorgenti dei Code node (js/), generatore dei workflow (build.py),
-                  generatore del foglio (sheet.py) e test (test/harness.js)
-```
-
-Per modificare la logica dei workflow: modifica `n8n/source/js/*.js`, poi esegui `node n8n/source/test/harness.js` e `python3 n8n/source/build.py`, e reimporta i JSON in n8n.
+La cartella `n8n/` contiene la versione precedente basata su n8n, lasciata come alternativa: la web app non ne ha più bisogno.

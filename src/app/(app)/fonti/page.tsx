@@ -18,7 +18,7 @@ export default async function FontiPage() {
           <span className="text-sm text-muted">{attive} attive su {fonti.length}</span>
         </div>
         <p className="text-sm text-muted">
-          Ogni lunedì Claude legge le fonti attive. Spegni quelle che dopo qualche settimana non portano lead approvati o risposte.
+          Ogni notte Claude legge a turno le fonti attive non analizzate da almeno 6 giorni; con «Cerca eventi ora» le analizzi tutte subito. Spegni quelle che dopo qualche settimana non portano lead approvati o risposte.
         </p>
         <div className="space-y-2">
           {fonti.map(({ f, attivaBool, tot, approvati, risposte }) => (

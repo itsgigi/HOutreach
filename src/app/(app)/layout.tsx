@@ -9,7 +9,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const user = await requireUser();
   const leads = await getLeads();
   const counts = {
-    "/": leads.filter((l) => l.stato === "da_approvare" && l.approvato !== "SI").length +
+    "/": leads.filter((l) => l.stato === "da_approvare").length +
       leads.filter((l) => l.stato === "senza_email").length,
     "/lead": leads.filter((l) => l.stato === "risposto").length,
   };
@@ -18,7 +18,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <div className="mx-auto max-w-4xl px-4 pb-16">
       {isDemo() && (
         <div className="-mx-4 mb-2 bg-amber-soft px-4 py-1.5 text-center text-xs text-amber">
-          Modalità demo: dati finti in memoria, nessun collegamento a Google Sheets o n8n.
+          Modalità demo: dati finti in memoria, nessun collegamento a Google Sheets, Claude o email.
         </div>
       )}
       <header className="flex items-start justify-between gap-4 pb-4 pt-5">

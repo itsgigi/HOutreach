@@ -5,7 +5,8 @@ import { requireUser } from "@/lib/session";
 import {
   updateLead, updateFonte, updateConfig, addFonte, markSuggerita, getSuggerite,
 } from "@/lib/data";
-import { triggerN8n } from "@/lib/n8n";
+import { activeSources, draftLead, sendLead } from "@/lib/jobs";
+import { readTab } from "@/lib/sheets";
 
 export type ActionState = { ok: boolean; msg: string } | null;
 
@@ -37,21 +38,22 @@ export async function leadAction(_: ActionState, fd: FormData): Promise<ActionSt
       case "approva":
         if (fd.has("email_contatto") && !edit.email_contatto.trim()) throw new Error("Manca l'email del destinatario.");
         if (fd.has("corpo") && !edit.corpo.trim()) throw new Error("La mail è vuota.");
-        await updateLead(id, { ...edit, approvato: "SI", stato: "da_approvare" });
-        return done("Approvata: partirà al prossimo giro di invio (feriali, ogni 30 minuti).");
+        await sendLead(id, edit);
+        return done(`Mail inviata a ${edit.email_contatto ?? "destinatario"}.`);
       case "scarta":
         await updateLead(id, { ...edit, approvato: "NO", stato: "scartato" });
         return done("Lead scartato.");
-      case "rigenera":
-        await updateLead(id, { ...edit, approvato: "", stato: "nuovo", oggetto: "", corpo: "" });
-        await triggerN8n("bozze");
-        return done("Bozza in rigenerazione.");
+      case "rigenera": {
+        await updateLead(id, { ...edit, approvato: "", stato: "nuovo" });
+        await draftLead(await findLead(id));
+        return done("Nuova bozza pronta.");
+      }
       case "aggiungi_email": {
         const email = (edit.email_contatto ?? "").toLowerCase();
         if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) throw new Error("Email non valida.");
         await updateLead(id, { email_contatto: email, stato: "nuovo" });
-        await triggerN8n("bozze");
-        return done("Email aggiunta: la bozza arriva a breve.");
+        await draftLead(await findLead(id));
+        return done("Email aggiunta e bozza pronta da approvare.");
       }
       case "riapri":
         await updateLead(id, { stato: "da_approvare", approvato: "" });
@@ -62,8 +64,21 @@ export async function leadAction(_: ActionState, fd: FormData): Promise<ActionSt
   });
 }
 
-export async function runDiscovery(): Promise<ActionState> {
-  return guard(async () => triggerN8n("discovery"));
+async function findLead(id: string) {
+  const l = (await readTab("Lead")).rows.find((r) => r.id === id);
+  if (!l) throw new Error("Lead non trovato.");
+  return l;
+}
+
+/** Elenco delle fonti attive, per il bottone "Cerca eventi ora" che le analizza una alla volta. */
+export async function listActiveSources() {
+  await requireUser();
+  return (await activeSources()).map((f) => ({ id: f.id, valore: f.valore }));
+}
+
+export async function refreshAll() {
+  await requireUser();
+  for (const p of ["/", "/lead", "/fonti", "/scarti"]) revalidatePath(p);
 }
 
 export async function toggleFonte(fd: FormData) {

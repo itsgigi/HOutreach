@@ -2,6 +2,7 @@ import Link from "next/link";
 import { getLeads, STATI, labelStato } from "@/lib/data";
 import { requireUser } from "@/lib/session";
 import { LeadRow } from "@/components/lead-card";
+import { RepliesButton } from "@/components/ui";
 
 export default async function LeadPage({ searchParams }: { searchParams: Promise<{ stato?: string; q?: string }> }) {
   await requireUser();
@@ -26,7 +27,10 @@ export default async function LeadPage({ searchParams }: { searchParams: Promise
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 className="font-serif text-xl">Tutti i lead</h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="font-serif text-xl">Tutti i lead</h2>
+          <RepliesButton />
+        </div>
         <form className="sm:w-64">
           {stato && <input type="hidden" name="stato" value={stato} />}
           <input name="q" defaultValue={q} placeholder="Cerca evento, organizzatore…" className="field" />
