@@ -7,12 +7,32 @@ export type Table = { headers: string[]; rows: Row[] };
 
 export const isDemo = () => process.env.DEMO === "1" || !process.env.SHEET_ID;
 
+/**
+ * Normalizza la chiave privata comunque sia stata incollata nelle variabili d'ambiente:
+ * con o senza virgolette, con "\n" letterali, con a capo veri, o tutta su una riga con spazi.
+ * Accetta anche l'intero JSON del service account.
+ */
+export function normalizePrivateKey(raw: string) {
+  let k = raw.trim();
+  if (k.startsWith("{")) {
+    try {
+      k = JSON.parse(k).private_key ?? k;
+    } catch {}
+  }
+  k = k.replace(/^["']|["'],?$/g, "").replace(/\\\\n/g, "\n").replace(/\\n/g, "\n").replace(/\r/g, "");
+  const m = k.match(/-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/);
+  if (!m) return k;
+  const body = m[2].replace(/\s+/g, "");
+  const lines = body.match(/.{1,64}/g) ?? [];
+  return `-----BEGIN ${m[1]}-----\n${lines.join("\n")}\n-----END ${m[1]}-----\n`;
+}
+
 let client: JWT | null = null;
 function auth() {
   if (!client) {
     client = new JWT({
       email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-      key: (process.env.GOOGLE_PRIVATE_KEY ?? "").replace(/\\n/g, "\n"),
+      key: normalizePrivateKey(process.env.GOOGLE_PRIVATE_KEY ?? ""),
       scopes: ["https://www.googleapis.com/auth/spreadsheets"],
     });
   }
