@@ -29,8 +29,18 @@ export function normalizePrivateKey(raw: string) {
 }
 
 /** Verifica la chiave e, se non è valida, spiega perché senza mai mostrarne il contenuto. */
+function serviceAccountFromB64(): { client_email?: string; private_key?: string } | null {
+  const b64 = process.env.GOOGLE_SERVICE_ACCOUNT_B64;
+  if (!b64) return null;
+  try {
+    return JSON.parse(Buffer.from(b64.trim(), "base64").toString("utf8"));
+  } catch {
+    throw new Error("GOOGLE_SERVICE_ACCOUNT_B64 non è un JSON in base64 valido");
+  }
+}
+
 function checkedKey() {
-  const raw = process.env.GOOGLE_PRIVATE_KEY ?? "";
+  const raw = serviceAccountFromB64()?.private_key ?? process.env.GOOGLE_PRIVATE_KEY ?? "";
   const key = normalizePrivateKey(raw);
   try {
     createPrivateKey(key);
@@ -53,7 +63,7 @@ let client: JWT | null = null;
 function auth() {
   if (!client) {
     client = new JWT({
-      email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      email: serviceAccountFromB64()?.client_email ?? process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
       key: checkedKey(),
       scopes: ["https://www.googleapis.com/auth/spreadsheets"],
     });
