@@ -1,4 +1,5 @@
 import "server-only";
+import { createPrivateKey } from "node:crypto";
 import { JWT } from "google-auth-library";
 import { demoStore } from "./demo-data";
 
@@ -27,12 +28,33 @@ export function normalizePrivateKey(raw: string) {
   return `-----BEGIN ${m[1]}-----\n${lines.join("\n")}\n-----END ${m[1]}-----\n`;
 }
 
+/** Verifica la chiave e, se non è valida, spiega perché senza mai mostrarne il contenuto. */
+function checkedKey() {
+  const raw = process.env.GOOGLE_PRIVATE_KEY ?? "";
+  const key = normalizePrivateKey(raw);
+  try {
+    createPrivateKey(key);
+    return key;
+  } catch {
+    const info = {
+      lunghezza: raw.length,
+      inizia_con_BEGIN: /^["']?-----BEGIN/.test(raw.trim()),
+      contiene_END: raw.includes("-----END"),
+      inizia_con_graffa: raw.trim().startsWith("{"),
+      a_capo_veri: (raw.match(/\n/g) ?? []).length,
+      backslash_n: (raw.match(/\\n/g) ?? []).length,
+    };
+    console.error("[olimpia] GOOGLE_PRIVATE_KEY non valida", JSON.stringify(info));
+    throw new Error("GOOGLE_PRIVATE_KEY non valida: " + JSON.stringify(info));
+  }
+}
+
 let client: JWT | null = null;
 function auth() {
   if (!client) {
     client = new JWT({
       email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-      key: normalizePrivateKey(process.env.GOOGLE_PRIVATE_KEY ?? ""),
+      key: checkedKey(),
       scopes: ["https://www.googleapis.com/auth/spreadsheets"],
     });
   }
