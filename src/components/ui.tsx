@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useActionState, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import type { ActionState } from "@/app/actions";
-import { listActiveSources, refreshAll } from "@/app/actions";
+import { listActiveSources, refreshAll, tidyAction } from "@/app/actions";
 
 export function SubmitButton({
   children, className = "btn-primary", name, value, pendingText,
@@ -154,5 +154,15 @@ export function RepliesButton() {
       </button>
       {msg && <span className="text-sm text-muted">{msg}</span>}
     </div>
+  );
+}
+
+export function TidyButton() {
+  const [state, action, pending] = useActionState(tidyAction, null);
+  return (
+    <form action={action} className="flex flex-col items-start gap-1 sm:items-end">
+      <button className="btn-primary whitespace-nowrap" disabled={pending}>{pending ? "Riscrivo le mail…" : "Accorpa e pulisci"}</button>
+      {state && <span className={`text-xs ${state.ok ? "text-ok" : "text-bad"}`}>{state.msg}</span>}
+    </form>
   );
 }

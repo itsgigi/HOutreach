@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { discoveryRound, draftPending, checkReplies, sendFollowups } from "@/lib/jobs";
+import { discoveryRound, draftPending, checkReplies, sendFollowups, tidyUp } from "@/lib/jobs";
 
 export const maxDuration = 300;
 
@@ -26,6 +26,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ job: string
   if (job === "discovery") {
     await step("fonti", () => discoveryRound(deadline));
     await step("bozze", () => draftPending(deadline));
+    await step("pulizia", () => tidyUp(deadline));
   } else if (job === "email") {
     await step("risposte", () => checkReplies());
     await step("followup", () => sendFollowups(deadline));

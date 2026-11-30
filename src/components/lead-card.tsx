@@ -45,12 +45,34 @@ function Header({ l }: { l: Lead }) {
 }
 
 /** Card principale: bozza modificabile + azioni. */
-export function ApprovalCard({ l }: { l: Lead }) {
+export function ApprovalCard({ l, altri = [] }: { l: Lead; altri?: Lead[] }) {
   const [state, action] = useActionState(leadAction, null);
+  const tutti = [l, ...altri].sort((a, b) => String(a.data_inizio).localeCompare(String(b.data_inizio)));
   return (
     <article className="rounded-2xl border border-line bg-card p-4 shadow-sm sm:p-5">
-      <Header l={l} />
-      <form action={action} className="mt-4 space-y-3">
+      {altri.length === 0 ? <Header l={l} /> : (
+        <div className="space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <h3 className="font-serif text-lg leading-snug text-ink">{l.organizzatore || l.email_contatto}</h3>
+            <span className="shrink-0 rounded-full bg-navy-soft px-2 py-0.5 text-xs font-medium text-navy">{tutti.length} eventi · 1 mail</span>
+          </div>
+          <ul className="divide-y divide-line rounded-xl border border-line">
+            {tutti.map((e) => (
+              <li key={e.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+                <span aria-hidden>{TIPO_ICON[e.tipo] ?? "📌"}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{e.evento}</p>
+                  <p className="text-xs text-muted">{fmtRange(e.data_inizio, e.data_fine)} · {e.comune}{e.distanza_km !== "" && ` · ${e.distanza_km} km`}{e.partecipanti_stimati && ` · ~${e.partecipanti_stimati}`}</p>
+                </div>
+                <button form={`f-${l.id}`} name="intent" value={`togli:${e.id}`} className="shrink-0 text-xs text-muted underline underline-offset-2 hover:text-bad">
+                  togli
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <form id={`f-${l.id}`} action={action} className="mt-4 space-y-3">
         <input type="hidden" name="id" value={l.id} />
         <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
           <div>
@@ -75,7 +97,7 @@ export function ApprovalCard({ l }: { l: Lead }) {
           <SubmitButton name="intent" value="approva" pendingText="Invio…">✓ Approva e invia</SubmitButton>
           <SubmitButton name="intent" value="salva" className="btn-ghost" pendingText="Salvo…">Salva modifiche</SubmitButton>
           <SubmitButton name="intent" value="rigenera" className="btn-ghost" pendingText="Scrivo…">↻ Rigenera</SubmitButton>
-          <SubmitButton name="intent" value="scarta" className="btn-danger ml-auto" pendingText="…">Scarta</SubmitButton>
+          <SubmitButton name="intent" value="scarta" className="btn-danger ml-auto" pendingText="…">{altri.length ? "Scarta tutti" : "Scarta"}</SubmitButton>
         </div>
       </form>
     </article>
@@ -145,6 +167,9 @@ export function LeadRow({ l, label }: { l: Lead; label: string }) {
           {l.data_invio && (<><dt className="text-muted">Inviata</dt><dd>{fmtDate(l.data_invio)}{l.followup_inviato && ` · follow-up ${fmtDate(l.followup_inviato)}`}</dd></>)}
           {l.data_risposta && (<><dt className="text-muted">Risposta</dt><dd>{fmtDate(l.data_risposta)}</dd></>)}
         </dl>
+        {l.gruppo && l.gruppo !== l.id && (
+          <p className="text-xs text-muted">Accorpato nella stessa mail degli altri eventi di questo organizzatore.</p>
+        )}
         {l.ultima_risposta && <blockquote className="border-l-2 border-ok pl-3 text-ink/80">“{l.ultima_risposta}”</blockquote>}
         {l.oggetto && (
           <div className="rounded-lg bg-paper p-3">

@@ -5,7 +5,8 @@ import { requireUser } from "@/lib/session";
 import {
   updateLead, updateFonte, updateConfig, addFonte, markSuggerita, getSuggerite,
 } from "@/lib/data";
-import { activeSources, draftLead, sendLead } from "@/lib/jobs";
+import { activeSources, draftGroup, groupOf, sendLead, tidyUp } from "@/lib/jobs";
+import { updateRows } from "@/lib/sheets";
 import { readTab } from "@/lib/sheets";
 
 export type ActionState = { ok: boolean; msg: string } | null;
@@ -27,7 +28,11 @@ const guard = async (fn: () => Promise<ActionState>): Promise<ActionState> => {
 export async function leadAction(_: ActionState, fd: FormData): Promise<ActionState> {
   return guard(async () => {
     const id = str(fd, "id");
-    const intent = str(fd, "intent");
+    let intent = str(fd, "intent");
+    if (intent.startsWith("togli:")) {
+      fd.set("membro", intent.slice(6));
+      intent = "togli";
+    }
     const edit: Record<string, string> = {};
     for (const k of ["oggetto", "corpo", "email_contatto", "note"]) if (fd.has(k)) edit[k] = String(fd.get(k));
 
@@ -35,29 +40,45 @@ export async function leadAction(_: ActionState, fd: FormData): Promise<ActionSt
       case "salva":
         await updateLead(id, edit);
         return done("Modifiche salvate.");
-      case "approva":
+      case "approva": {
         if (fd.has("email_contatto") && !edit.email_contatto.trim()) throw new Error("Manca l'email del destinatario.");
         if (fd.has("corpo") && !edit.corpo.trim()) throw new Error("La mail è vuota.");
-        await sendLead(id, edit);
-        return done(`Mail inviata a ${edit.email_contatto ?? "destinatario"}.`);
-      case "scarta":
-        await updateLead(id, { ...edit, approvato: "NO", stato: "scartato" });
-        return done("Lead scartato.");
+        const n = await sendLead(id, edit);
+        return done(`Mail inviata a ${edit.email_contatto ?? "destinatario"}${n > 1 ? ` (${n} eventi)` : ""}.`);
+      }
+      case "scarta": {
+        const { membri } = await groupOf(id);
+        await updateRows("Lead", "id", membri.map((m) => ({ key: m.id, patch: { approvato: "NO", stato: "scartato" } })));
+        return done(membri.length > 1 ? `${membri.length} eventi scartati.` : "Lead scartato.");
+      }
+      case "togli": {
+        const membro = str(fd, "membro");
+        const l = await findLead(membro);
+        await updateLead(membro, { approvato: "NO", stato: "scartato" });
+        if (l.email_contatto) await draftGroup(l.email_contatto);
+        return done("Evento tolto: mail riscritta senza di lui.");
+      }
       case "rigenera": {
-        await updateLead(id, { ...edit, approvato: "", stato: "nuovo" });
-        await draftLead(await findLead(id));
+        if (edit.email_contatto) await updateLead(id, { email_contatto: edit.email_contatto });
+        const l = await findLead(id);
+        await updateLead(id, { stato: "nuovo", approvato: "" });
+        await draftGroup(l.email_contatto);
         return done("Nuova bozza pronta.");
       }
       case "aggiungi_email": {
         const email = (edit.email_contatto ?? "").toLowerCase();
         if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) throw new Error("Email non valida.");
         await updateLead(id, { email_contatto: email, stato: "nuovo" });
-        await draftLead(await findLead(id));
-        return done("Email aggiunta e bozza pronta da approvare.");
+        await draftGroup(email);
+        return done("Email aggiunta: bozza pronta (accorpata agli altri eventi dello stesso organizzatore, se ce ne sono).");
       }
-      case "riapri":
-        await updateLead(id, { stato: "da_approvare", approvato: "" });
-        return done("Lead riportato tra quelli da approvare.");
+      case "riapri": {
+        const l = await findLead(id);
+        await updateLead(id, { stato: "nuovo", approvato: "" });
+        if (l.email_contatto) await draftGroup(l.email_contatto);
+        else await updateLead(id, { stato: "senza_email" });
+        return done("Lead riaperto.");
+      }
       default:
         throw new Error("Azione sconosciuta.");
     }
@@ -131,5 +152,16 @@ export async function saveConfig(_: ActionState, fd: FormData): Promise<ActionSt
       }
     }
     return done(n ? `${n} impostazion${n === 1 ? "e salvata" : "i salvate"}.` : "Nessuna modifica.", "/impostazioni");
+  });
+}
+
+/** Chiude i doppioni e accorpa in una sola mail gli eventi dello stesso organizzatore. */
+export async function tidyAction(): Promise<ActionState> {
+  return guard(async () => {
+    const r = await tidyUp(Date.now() + 250_000);
+    return done(
+      `${r.doppioni} doppioni chiusi · ${r.accorpati} organizzatori accorpati in una sola mail` +
+        (r.restanti ? ` · ${r.restanti} da fare (premi di nuovo)` : "") + ".",
+    );
   });
 }

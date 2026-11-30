@@ -1,6 +1,6 @@
 import assert from "node:assert";
-import { buildDiscoveryRequest, classify, placeholders } from "../src/lib/discovery-core.ts";
-import { buildDraftRequest, codiceSconto, dueFollowups, finalizeBody, followupText, matchReplies } from "../src/lib/email-core.ts";
+import { buildDiscoveryRequest, classify, findStoredDuplicates, placeholders, sameEvent } from "../src/lib/discovery-core.ts";
+import { buildDraftRequest, buildGroupDraftRequest, codiceGruppo, codiceSconto, dueFollowups, finalizeBody, followupText, matchReplies } from "../src/lib/email-core.ts";
 
 const cfg = {
   hotel_nome: "Hotel Olimpia", hotel_citta: "Avezzano", hotel_lat: 42.0311, hotel_lon: 13.4258, raggio_km: 50,
@@ -64,4 +64,44 @@ const r = matchReplies(
 assert.deepEqual(r.map((x) => x.stato), ["risposto"]);
 const o = matchReplies([{ from: "info@scicluborsello.it", date: new Date(2026, 10, 25), text: "Per favore rimuovete il nostro indirizzo" }], [sent], "");
 assert.equal(o[0].stato, "opt_out");
+// doppioni scritti in modo diverso (casi reali del primo giro)
+const ev = (nome: string, data = "2026-12-28", km: number | null = 0) => ({ nome, data, km });
+assert.ok(sameEvent(ev("Festa Gospel – David Gulley & The Cleveland Chorale"), ev("Festa Gospel - David Gulley e Cleveland Gospel Chorale")));
+assert.ok(sameEvent(ev("Cantata dei Pastori – Peppe Barra e Lalla Esposito", "2027-01-05"), ev("Peppe Barra - La cantata dei pastori (XX Stagione Musicale)", "2027-01-05")));
+assert.ok(sameEvent(ev("GS e SL Intercomitato Children", "2027-02-12", 14), ev("GS e SL Intercomitato Children (sci alpino)", "2027-02-12", 9)));
+assert.ok(!sameEvent(ev("Festa Gospel"), ev("Festa Gospel", "2026-12-29")));
+assert.ok(!sameEvent(ev("Notte prima degli esami – Stagione di Prosa", "2027-01-16"), ev("Patto Armonico in Jazz", "2027-01-16")));
+
+// nello stesso giro: il doppione con email completa quello senza
+const cd = classify(cfg, [{ fonte_id: "F06", dati: { eventi: [
+  { nome: "Festa Gospel - David Gulley e Cleveland Gospel Chorale", data_inizio: "2026-12-28", lat: 42.03, lon: 13.43, pernottamento_probabile: 7 },
+  { nome: "Festa Gospel – David Gulley & The Cleveland Chorale", data_inizio: "2026-12-28", lat: 42.03, lon: 13.43, pernottamento_probabile: 8, email_contatto: "info@harmonianovissima.it" },
+] } }], [], [], ora);
+assert.equal(cd.lead.length, 1);
+assert.equal(cd.lead[0].email_contatto, "info@harmonianovissima.it");
+assert.equal(cd.lead[0].stato, "nuovo");
+// con un lead salvato senza email: aggiornamento invece di un nuovo lead
+const salvato = { id: "festa_2026-12-28", stato: "senza_email", evento: "Festa Gospel - David Gulley e Cleveland Gospel Chorale", data_inizio: "2026-12-28", distanza_km: "0", email_contatto: "" };
+const cu = classify(cfg, [{ fonte_id: "F05", dati: { eventi: [{ nome: "Festa Gospel – David Gulley & The Cleveland Chorale", data_inizio: "2026-12-28", lat: 42.03, lon: 13.43, pernottamento_probabile: 8, email_contatto: "info@harmonianovissima.it" }] } }], [salvato], [], ora);
+assert.equal(cu.lead.length, 0);
+assert.deepEqual(cu.aggiornamenti[0], { key: "festa_2026-12-28", patch: { email_contatto: "info@harmonianovissima.it", stato: "nuovo" } });
+// pulizia dello storico: chiude il doppione senza email
+const dup = findStoredDuplicates([salvato, { id: "b", stato: "da_approvare", evento: "Festa Gospel – David Gulley & The Cleveland Chorale", data_inizio: "2026-12-28", distanza_km: "0", email_contatto: "info@harmonianovissima.it" }]);
+assert.deepEqual(dup.map((d) => d.key), ["festa_2026-12-28"]);
+
+// una mail per organizzatore
+const gruppo = [
+  { id: "a", evento: "La Bella Addormentata", data_inizio: "2026-12-21", organizzatore: "Harmonia Novissima ETS", email_contatto: "info@harmonianovissima.it", comune: "Avezzano", distanza_km: "0" },
+  { id: "b", evento: "Festa Gospel", data_inizio: "2026-12-28", organizzatore: "Harmonia Novissima ETS", email_contatto: "info@harmonianovissima.it", comune: "Avezzano", distanza_km: "0" },
+];
+const cg = codiceGruppo(cfg, gruppo);
+assert.equal(cg, "OLIMPIA-HARMON26");
+const gr = JSON.stringify(buildGroupDraftRequest(cfg, gruppo, cg));
+assert.ok(gr.includes("La Bella Addormentata") && gr.includes("Festa Gospel") && gr.includes("UNA sola mail"));
+// promemoria solo dal capofila; risposta aggiorna tutto il gruppo
+const g1 = { ...sent, id: "a", gruppo: "a", message_id: "<m1@x>" }, g2 = { ...sent, id: "b", gruppo: "a", message_id: "<m1@x>" };
+assert.deepEqual(dueFollowups(cfg, [g1, g2], (v) => (v ? new Date(String(v)) : null), ora).map((l) => l.id), ["a"]);
+const rg = matchReplies([{ from: "x@y.it", inReplyTo: "<m1@x>", date: new Date(2026, 10, 25), text: "Ok grazie" }], [g1, g2], "");
+assert.deepEqual(rg.map((x) => x.id).sort(), ["a", "b"]);
+
 console.log("TUTTI I TEST PASSATI");

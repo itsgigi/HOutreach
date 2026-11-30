@@ -1,9 +1,9 @@
 import "server-only";
-import { readTab, appendRows, updateRow } from "./sheets";
+import { readTab, appendRows, updateRow, updateRows } from "./sheets";
 import { loadCfg, parseData, isOn, type Cfg } from "./config";
 import { callClaude, extractJson, textOf } from "./claude";
-import { buildDiscoveryRequest, classify, type Estratto } from "./discovery-core";
-import { buildDraftRequest, codiceSconto, finalizeBody, followupText, dueFollowups, matchReplies } from "./email-core";
+import { buildDiscoveryRequest, classify, findStoredDuplicates, type Estratto } from "./discovery-core";
+import { buildGroupDraftRequest, codiceGruppo, finalizeBody, followupText, dueFollowups, matchReplies } from "./email-core";
 import { sendMail, fetchInbound } from "./mail";
 
 type Row = Record<string, string>;
@@ -35,6 +35,7 @@ export async function discoverSource(fonteId: string, deadline = Date.now() + 27
   const [leadEsistenti, fonti, suggerite] = await Promise.all([rows("Lead"), rows("Fonti"), rows("Fonti_suggerite")]);
   const c = classify(cfg, [{ fonte_id: fonteId, dati }], leadEsistenti, [...fonti.map((f) => f.valore), ...suggerite.map((s) => s.url)]);
   await appendRows("Lead", c.lead);
+  await updateRows("Lead", "id", c.aggiornamenti);
   await appendRows("Scarti", c.scarti);
   await appendRows("Fonti_suggerite", c.suggerite);
   await updateRow("Fonti", "id", fonteId, {
@@ -44,11 +45,15 @@ export async function discoverSource(fonteId: string, deadline = Date.now() + 27
     errore_ultimo_run: errore,
   });
 
+  // una bozza per organizzatore (email) toccato da questo giro
+  const emails = new Set<string>();
+  for (const l of c.lead) if (l.stato === "nuovo" && l.email_contatto) emails.add(String(l.email_contatto));
+  for (const a of c.aggiornamenti) if (a.patch.email_contatto) emails.add(a.patch.email_contatto);
   let bozze = 0;
-  for (const l of c.lead.filter((x) => x.stato === "nuovo")) {
+  for (const e of emails) {
     if (Date.now() > deadline - 25_000) break;
     try {
-      await draftLead(l as unknown as Row, cfg);
+      await draftGroup(e, cfg);
       bozze++;
     } catch {}
   }
@@ -69,50 +74,110 @@ export async function discoveryRound(deadline: number, giorni = 6) {
   return fatti;
 }
 
-// ---------------- Bozze ----------------
+// ---------------- Bozze (una per organizzatore) ----------------
 
-export async function draftLead(l: Row, cfg?: Cfg) {
+const DA_SCRIVERE = ["nuovo", "da_approvare", "errore_bozza"];
+const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Eventi non ancora inviati dello stesso organizzatore (stessa email), dal più vicino nel tempo. */
+async function pendingGroup(email: string) {
+  return (await rows("Lead"))
+    .filter((l) => l.id && l.email_contatto && sameEmail(l.email_contatto, email) && DA_SCRIVERE.includes(l.stato))
+    .sort((a, b) => String(a.data_inizio).localeCompare(String(b.data_inizio)));
+}
+
+/** Scrive UNA mail per tutti gli eventi non inviati di un organizzatore; la salva sul primo evento (capofila). */
+export async function draftGroup(email: string, cfg?: Cfg) {
   cfg ??= await loadCfg();
-  const codice = l.codice_sconto || codiceSconto(cfg, l);
+  const gruppo = await pendingGroup(email);
+  if (!gruppo.length) return;
+  const capo = gruppo[0];
+  const codice = codiceGruppo(cfg, gruppo);
   try {
-    const res = await callClaude(buildDraftRequest(cfg, l, codice));
+    const res = await callClaude(buildGroupDraftRequest(cfg, gruppo, codice));
     const d = extractJson<{ oggetto: string; corpo: string }>(textOf(res));
-    await updateRow("Lead", "id", l.id, {
-      stato: "da_approvare", approvato: "", codice_sconto: codice,
-      oggetto: String(d.oggetto).trim(), corpo: finalizeBody(cfg, d.corpo),
-    });
+    await updateRows("Lead", "id", gruppo.map((l) => ({
+      key: l.id,
+      patch: l.id === capo.id
+        ? { stato: "da_approvare", approvato: "", gruppo: capo.id, codice_sconto: codice, oggetto: String(d.oggetto).trim(), corpo: finalizeBody(cfg, d.corpo) }
+        : { stato: "da_approvare", approvato: "", gruppo: capo.id, codice_sconto: codice, oggetto: "", corpo: "" },
+    })));
   } catch (e) {
-    await updateRow("Lead", "id", l.id, { stato: "errore_bozza", note: "Bozza non generata: " + (e as Error).message.slice(0, 200) });
+    await updateRow("Lead", "id", capo.id, { stato: "errore_bozza", gruppo: capo.id, note: "Bozza non generata: " + (e as Error).message.slice(0, 200) });
     throw e;
   }
 }
 
 export async function draftPending(deadline: number) {
   const cfg = await loadCfg();
-  const daFare = (await rows("Lead")).filter((l) => l.id && l.stato === "nuovo" && l.email_contatto).slice(0, cfg.max_bozze_per_run);
+  const emails = [...new Set((await rows("Lead"))
+    .filter((l) => l.id && ["nuovo", "errore_bozza"].includes(l.stato) && l.email_contatto)
+    .map((l) => l.email_contatto.trim().toLowerCase()))].slice(0, cfg.max_bozze_per_run);
   let n = 0;
-  for (const l of daFare) {
+  for (const e of emails) {
     if (Date.now() > deadline - 25_000) break;
     try {
-      await draftLead(l, cfg);
+      await draftGroup(e, cfg);
       n++;
     } catch {}
   }
   return n;
 }
 
+/** Organizzatori con più eventi non inviati che non sono ancora in un'unica bozza. */
+export function emailsToRegroup(leads: Row[]) {
+  const per = new Map<string, Row[]>();
+  for (const l of leads) {
+    if (!l.id || !l.email_contatto || !DA_SCRIVERE.includes(l.stato)) continue;
+    const k = l.email_contatto.trim().toLowerCase();
+    per.set(k, [...(per.get(k) ?? []), l]);
+  }
+  return [...per.entries()].filter(([, g]) => g.length > 1 && new Set(g.map((l) => l.gruppo || l.id)).size > 1).map(([e]) => e);
+}
+
+/** Pulizia: chiude i doppioni già salvati e riscrive una sola bozza per organizzatore. */
+export async function tidyUp(deadline: number) {
+  const doppioni = findStoredDuplicates(await rows("Lead"));
+  await updateRows("Lead", "id", doppioni);
+  const cfg = await loadCfg();
+  const emails = emailsToRegroup(await rows("Lead"));
+  let accorpati = 0;
+  for (const e of emails) {
+    if (Date.now() > deadline - 25_000) break;
+    try {
+      await draftGroup(e, cfg);
+      accorpati++;
+    } catch {}
+  }
+  return { doppioni: doppioni.length, accorpati, restanti: emails.length - accorpati };
+}
+
+/** Membri del gruppo di un capofila (o il lead da solo). */
+export async function groupOf(headId: string) {
+  const all = await rows("Lead");
+  const head = all.find((l) => l.id === headId);
+  if (!head) throw new Error("Lead non trovato.");
+  const membri = all.filter((l) => l.id === headId || (head.gruppo && l.gruppo === head.gruppo && l.stato === head.stato));
+  return { head, membri };
+}
+
 // ---------------- Invio ----------------
 
 export async function sendLead(id: string, edits: Record<string, string> = {}) {
   const cfg = await loadCfg();
-  const l = { ...(await rows("Lead")).find((x) => x.id === id), ...edits } as Row;
-  if (!l.id) throw new Error("Lead non trovato.");
+  const { head, membri } = await groupOf(id);
+  const l = { ...head, ...edits } as Row;
   if (!l.email_contatto) throw new Error("Manca l'email del destinatario.");
   if (!l.oggetto?.trim() || !l.corpo?.trim()) throw new Error("Oggetto o messaggio vuoti.");
-  if (l.stato === "opt_out") throw new Error("Questo contatto ha chiesto di non essere contattato.");
+  if (membri.some((m) => m.stato === "opt_out")) throw new Error("Questo contatto ha chiesto di non essere contattato.");
   await updateRow("Lead", "id", id, { ...edits, approvato: "SI" });
   const { messageId } = await sendMail({ fromName: cfg.hotel_nome, from: cfg.hotel_email, to: l.email_contatto, subject: l.oggetto, text: l.corpo });
-  await updateRow("Lead", "id", id, { stato: "inviato", data_invio: new Date().toISOString(), message_id: messageId, thread_id: "" });
+  const quando = new Date().toISOString();
+  await updateRows("Lead", "id", membri.map((m) => ({
+    key: m.id,
+    patch: { stato: "inviato", approvato: "SI", data_invio: quando, message_id: messageId, thread_id: "", ...(m.id === id ? {} : { email_contatto: l.email_contatto }) },
+  })));
+  return membri.length;
 }
 
 export async function sendFollowups(deadline: number) {
@@ -126,7 +191,9 @@ export async function sendFollowups(deadline: number) {
         fromName: cfg.hotel_nome, from: cfg.hotel_email, to: l.email_contatto,
         subject: l.oggetto?.startsWith("Re:") ? l.oggetto : `Re: ${l.oggetto}`, text: followupText(cfg, l), inReplyTo: l.message_id,
       });
-      await updateRow("Lead", "id", l.id, { followup_inviato: new Date().toISOString() });
+      const quando = new Date().toISOString();
+      const membri = (await rows("Lead")).filter((x) => x.id === l.id || (l.gruppo && x.gruppo === l.gruppo && x.message_id === l.message_id));
+      await updateRows("Lead", "id", membri.map((m) => ({ key: m.id, patch: { followup_inviato: quando } })));
       n++;
     } catch (e) {
       await updateRow("Lead", "id", l.id, { note: "Follow-up fallito: " + (e as Error).message.slice(0, 200) });
@@ -149,9 +216,6 @@ export async function checkReplies() {
     const l = leads.find((x) => x.id === u.id);
     return l && (l.stato !== u.stato || l.ultima_risposta !== u.ultima_risposta);
   });
-  for (const u of updates) {
-    const { id, ...patch } = u;
-    await updateRow("Lead", "id", id, patch);
-  }
+  await updateRows("Lead", "id", updates.map(({ id, ...patch }) => ({ key: id, patch })));
   return updates.length;
 }

@@ -96,7 +96,24 @@ export const slug = (s: unknown) => norm(s).replace(/\s+/g, "-");
 const emailOk = (e: string) => /^[^\s@<>]+@[^\s@<>]+\.[a-z]{2,}$/i.test(e);
 const normUrl = (u: unknown) => String(u ?? "").trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "");
 
+const STOP = new Set(["di", "del", "della", "dei", "delle", "la", "il", "lo", "le", "i", "gli", "e", "ed", "a", "in", "con", "per", "da", "the", "and", "of",
+  "stagione", "musicale", "prosa", "teatro", "marsi", "xx", "concerto", "spettacolo", "omaggio", "regia", "compagnia", "sci", "alpino", "calendario", "regionale"]);
+const tokens = (s: unknown) => new Set(norm(s).split(" ").filter((t) => t.length > 1 && !STOP.has(t)));
+
+/** Stesso evento scritto in modo diverso? Stesso giorno, luogo vicino e nomi che si sovrappongono. */
+export function sameEvent(a: { nome: unknown; data: string; km: number | null }, b: { nome: unknown; data: string; km: number | null }) {
+  if (!a.data || a.data !== b.data) return false;
+  if (a.km !== null && b.km !== null && Math.abs(a.km - b.km) > 12) return false;
+  const ta = tokens(a.nome), tb = tokens(b.nome);
+  if (!ta.size || !tb.size) return false;
+  const inter = [...ta].filter((t) => tb.has(t)).length;
+  const min = Math.min(ta.size, tb.size);
+  return inter / (ta.size + tb.size - inter) >= 0.5 || (min >= 2 && inter >= min) || (min === 1 && inter === 1 && Math.max(ta.size, tb.size) <= 2);
+}
+
 export type Classified = {
+  /** aggiornamenti a lead già salvati (es. un doppione che porta l'email mancante) */
+  aggiornamenti: { key: string; patch: Record<string, string> }[];
   lead: Record<string, string | number>[];
   scarti: Record<string, string | number>[];
   suggerite: Record<string, string>[];
@@ -114,6 +131,7 @@ export function classify(
   urlNote: string[],
   ora = new Date(),
 ): Classified {
+  leadEsistenti = leadEsistenti.map((l) => ({ ...l })); // non modificare i dati del chiamante
   const oggi = new Date(ora.getFullYear(), ora.getMonth(), ora.getDate());
   const limite = new Date(oggi);
   limite.setMonth(limite.getMonth() + cfg.mesi_orizzonte);
@@ -144,7 +162,14 @@ export function classify(
   }
   const urlVisti = new Set(urlNote.map(normUrl));
 
-  const out: Classified = { lead: [], scarti: [], suggerite: [], eventiTrovati: 0 };
+  const out: Classified = { aggiornamenti: [], lead: [], scarti: [], suggerite: [], eventiTrovati: 0 };
+  // eventi già noti (salvati o visti in questo giro) per riconoscere i doppioni scritti diversamente
+  type Noto = { nome: string; data: string; km: number | null; lead?: Record<string, string | number>; esistente?: Row };
+  const noti: Noto[] = leadEsistenti.filter((l) => l.id).map((l) => {
+    const d = parseData(l.data_inizio);
+    const km = parseFloat(String(l.distanza_km));
+    return { nome: l.evento, data: d ? iso(d) : "", km: Number.isFinite(km) ? km : null, esistente: l };
+  });
 
   for (const { fonte_id, dati } of estratti) {
     for (const ev of dati.eventi ?? []) {
@@ -160,6 +185,25 @@ export function classify(
       const chiave = di ? `${norm(ev.nome)}|${iso(di)}` : null;
       const id = di ? `${slug(ev.nome).slice(0, 40)}_${iso(di)}` : null;
       if (id && chiave && (idVisti.has(id) || chiaviViste.has(chiave))) continue;
+      const doppione = di ? noti.find((n) => sameEvent(n, { nome: ev.nome, data: iso(di), km: dist })) : undefined;
+      if (doppione) {
+        // se il doppione porta l'email che mancava, la aggiungiamo all'evento già noto
+        const target = doppione.esistente ?? doppione.lead;
+        if (email && target && !target.email_contatto) {
+          if (doppione.esistente) {
+            out.aggiornamenti.push({ key: String(doppione.esistente.id), patch: {
+              email_contatto: email, ...(doppione.esistente.stato === "senza_email" ? { stato: "nuovo" } : {}),
+              ...(!doppione.esistente.organizzatore && ev.organizzatore ? { organizzatore: ev.organizzatore } : {}),
+            } });
+            doppione.esistente.email_contatto = email;
+          } else if (doppione.lead) {
+            doppione.lead.email_contatto = email;
+            if (doppione.lead.stato === "senza_email") doppione.lead.stato = "nuovo";
+            if (!doppione.lead.organizzatore && ev.organizzatore) doppione.lead.organizzatore = ev.organizzatore;
+          }
+        }
+        continue;
+      }
 
       let motivo: string | null = null;
       if (!ev.nome) motivo = "nome mancante";
@@ -187,14 +231,16 @@ export function classify(
         });
         continue;
       }
-      out.lead.push({
+      const nuovo: Record<string, string | number> = {
         id: id!, stato: email ? "nuovo" : "senza_email", approvato: "", punteggio,
         evento: ev.nome!, tipo: ev.tipo ?? "", data_inizio: iso(di!), data_fine: iso(df ?? di!),
         comune: ev.comune ?? "", distanza_km: dist!, organizzatore: ev.organizzatore ?? "",
         email_contatto: email, url_contatto: ev.url_contatto ?? "", url_evento: ev.url_evento ?? "",
         partecipanti_stimati: ev.partecipanti_stimati ?? "", motivazione: ev.motivazione ?? "",
         fonte_id, trovato_il: adesso,
-      });
+      };
+      out.lead.push(nuovo);
+      noti.push({ nome: ev.nome!, data: iso(di!), km: dist, lead: nuovo });
     }
     for (const s of dati.nuove_fonti ?? []) {
       const u = normUrl(s?.url);
@@ -204,4 +250,26 @@ export function classify(
     }
   }
   return out;
+}
+
+/**
+ * Doppioni tra lead già salvati e non ancora inviati: per ogni coppia dello stesso evento
+ * tiene quello con l'email (o il primo) e restituisce gli altri da chiudere.
+ */
+export function findStoredDuplicates(leads: Row[]) {
+  const aperti = leads.filter((l) => l.id && ["nuovo", "da_approvare", "senza_email", "errore_bozza"].includes(l.stato));
+  const chiusi: { key: string; patch: Record<string, string> }[] = [];
+  const tenuti: Row[] = [];
+  const info = (l: Row) => {
+    const d = parseData(l.data_inizio);
+    const km = parseFloat(String(l.distanza_km));
+    return { nome: l.evento, data: d ? iso(d) : "", km: Number.isFinite(km) ? km : null };
+  };
+  // prima quelli con email, così restano loro
+  for (const l of [...aperti].sort((a, b) => Number(!a.email_contatto) - Number(!b.email_contatto))) {
+    const t = tenuti.find((x) => sameEvent(info(x), info(l)));
+    if (t) chiusi.push({ key: l.id, patch: { stato: "scartato", approvato: "NO", note: `Doppione di "${t.evento}"` } });
+    else tenuti.push(l);
+  }
+  return chiusi;
 }

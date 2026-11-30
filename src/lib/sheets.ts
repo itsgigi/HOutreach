@@ -104,17 +104,38 @@ export async function readTab(tab: string): Promise<Table> {
   return { headers, rows };
 }
 
+/** Aggiunge in fondo all'intestazione le colonne che mancano (il foglio si aggiorna da solo con le nuove versioni). */
+async function ensureHeaders(tab: string, headers: string[], keys: string[]) {
+  const missing = [...new Set(keys)].filter((k) => k && !k.startsWith("_") && !headers.includes(k));
+  if (!missing.length) return headers;
+  const start = headers.length;
+  await api(`/values/${encodeURIComponent(`${q(tab)}!${colLetter(start)}1`)}?valueInputOption=RAW`, {
+    method: "PUT",
+    body: JSON.stringify({ values: [missing] }),
+  });
+  return [...headers, ...missing];
+}
+
+/** Aggiorna più righe con una sola scrittura: ogni voce indica la chiave e le colonne da cambiare. */
+export async function updateRows(tab: string, keyCol: string, updates: { key: string; patch: Record<string, string> }[]) {
+  if (!updates.length) return;
+  if (isDemo()) {
+    for (const u of updates) demoStore.update(tab, keyCol, u.key, u.patch);
+    return;
+  }
+  const t = await readTab(tab);
+  const headers = await ensureHeaders(tab, t.headers, updates.flatMap((u) => Object.keys(u.patch)));
+  const data = updates.flatMap((u) => {
+    const row = t.rows.find((r) => r[keyCol] === u.key);
+    if (!row) throw new Error(`Riga non trovata in ${tab}: ${u.key}`);
+    return Object.entries(u.patch).map(([k, v]) => ({ range: `${q(tab)}!${colLetter(headers.indexOf(k))}${row._row}`, values: [[v]] }));
+  });
+  if (data.length) await api(`/values:batchUpdate`, { method: "POST", body: JSON.stringify({ valueInputOption: "RAW", data }) });
+}
+
 /** Aggiorna le colonne indicate della riga in cui keyCol === keyVal. */
 export async function updateRow(tab: string, keyCol: string, keyVal: string, patch: Record<string, string>) {
-  if (isDemo()) return demoStore.update(tab, keyCol, keyVal, patch);
-  const { headers, rows } = await readTab(tab);
-  const row = rows.find((r) => r[keyCol] === keyVal);
-  if (!row) throw new Error(`Riga non trovata in ${tab}: ${keyVal}`);
-  const data = Object.entries(patch)
-    .filter(([k]) => headers.includes(k))
-    .map(([k, v]) => ({ range: `${q(tab)}!${colLetter(headers.indexOf(k))}${row._row}`, values: [[v]] }));
-  if (!data.length) return;
-  await api(`/values:batchUpdate`, { method: "POST", body: JSON.stringify({ valueInputOption: "RAW", data }) });
+  return updateRows(tab, keyCol, [{ key: keyVal, patch }]);
 }
 
 export async function appendRow(tab: string, obj: Record<string, string>) {
@@ -128,7 +149,8 @@ export async function appendRows(tab: string, objs: Record<string, unknown>[]) {
     for (const o of objs) demoStore.append(tab, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, str(v)])));
     return;
   }
-  const { headers } = await readTab(tab);
+  const t = await readTab(tab);
+  const headers = await ensureHeaders(tab, t.headers, objs.flatMap((o) => Object.keys(o)));
   const values = objs.map((o) => headers.map((h) => str(o[h])));
   await api(`/values/${encodeURIComponent(q(tab) + "!A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
     method: "POST",

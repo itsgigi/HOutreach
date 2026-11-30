@@ -9,7 +9,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const user = await requireUser();
   const leads = await getLeads();
   const counts = {
-    "/": leads.filter((l) => l.stato === "da_approvare").length +
+    "/": leads.filter((l) => l.stato === "da_approvare" && (!l.gruppo || l.gruppo === l.id)).length +
       leads.filter((l) => l.stato === "senza_email").length,
     "/lead": leads.filter((l) => l.stato === "risposto").length,
   };

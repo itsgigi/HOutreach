@@ -5,17 +5,22 @@ import { labelStato } from "@/lib/data";
 import { hasClaude } from "@/lib/claude";
 import { hasSmtp } from "@/lib/mail";
 import { isDemo } from "@/lib/sheets";
+import { emailsToRegroup } from "@/lib/jobs";
+import { findStoredDuplicates } from "@/lib/discovery-core";
+import { TidyButton } from "@/components/ui";
 
 export default async function DaApprovare() {
   await requireUser();
   const leads = await getLeads();
-  const daApprovare = leads.filter((l) => l.stato === "da_approvare");
+  const capofila = (l: (typeof leads)[number]) => !l.gruppo || l.gruppo === l.id;
+  const daApprovare = leads.filter((l) => l.stato === "da_approvare" && capofila(l));
+  const membri = (id: string) => leads.filter((l) => l.gruppo === id && l.id !== id && l.stato === "da_approvare");
   const errori = leads.filter((l) => ["errore_invio", "errore_bozza"].includes(l.stato));
   const senzaEmail = leads.filter((l) => l.stato === "senza_email");
   const inBozza = leads.filter((l) => l.stato === "nuovo").length;
 
   const stat = [
-    { n: daApprovare.length, t: "da approvare" },
+    { n: daApprovare.length, t: "mail da approvare" },
     { n: inBozza, t: "bozze in preparazione" },
     { n: leads.filter((l) => l.stato === "inviato").length, t: "inviate" },
     { n: leads.filter((l) => l.stato === "risposto").length, t: "risposte" },
@@ -42,6 +47,20 @@ export default async function DaApprovare() {
         ))}
       </section>
 
+      {(() => {
+        const nGruppi = emailsToRegroup(leads).length, nDoppi = findStoredDuplicates(leads).length;
+        return nGruppi + nDoppi > 0 ? (
+          <div className="flex flex-col gap-3 rounded-xl border border-navy/20 bg-navy-soft px-4 py-3 text-sm text-navy sm:flex-row sm:items-center">
+            <p className="flex-1">
+              {nGruppi > 0 && <>{nGruppi} organizzator{nGruppi === 1 ? "e ha" : "i hanno"} più eventi in bozze separate. </>}
+              {nDoppi > 0 && <>{nDoppi} eventi sembrano doppioni. </>}
+              Accorpali in una mail per organizzatore.
+            </p>
+            <TidyButton />
+          </div>
+        ) : null;
+      })()}
+
       <section className="space-y-4">
         <div className="flex items-baseline justify-between">
           <h2 className="font-serif text-xl">Bozze da approvare</h2>
@@ -52,7 +71,7 @@ export default async function DaApprovare() {
             Nessuna bozza in attesa. Le nuove arrivano dopo ogni ricerca.
           </p>
         ) : (
-          daApprovare.map((l) => <ApprovalCard key={l.id} l={l} />)
+          daApprovare.map((l) => <ApprovalCard key={l.id} l={l} altri={membri(l.id)} />)
         )}
       </section>
 
