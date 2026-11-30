@@ -109,6 +109,17 @@ async function ensureHeaders(tab: string, headers: string[], keys: string[]) {
   const missing = [...new Set(keys)].filter((k) => k && !k.startsWith("_") && !headers.includes(k));
   if (!missing.length) return headers;
   const start = headers.length;
+  // allarga la griglia se il foglio non ha abbastanza colonne
+  const meta = await api(`?fields=sheets.properties(sheetId,title,gridProperties.columnCount)`);
+  const p = (meta.sheets ?? []).map((x: { properties: { sheetId: number; title: string; gridProperties: { columnCount: number } } }) => x.properties)
+    .find((x: { title: string }) => x.title === tab);
+  const servono = start + missing.length - (p?.gridProperties?.columnCount ?? Infinity);
+  if (p && servono > 0) {
+    await api(`:batchUpdate`, {
+      method: "POST",
+      body: JSON.stringify({ requests: [{ appendDimension: { sheetId: p.sheetId, dimension: "COLUMNS", length: servono } }] }),
+    });
+  }
   await api(`/values/${encodeURIComponent(`${q(tab)}!${colLetter(start)}1`)}?valueInputOption=RAW`, {
     method: "PUT",
     body: JSON.stringify({ values: [missing] }),
