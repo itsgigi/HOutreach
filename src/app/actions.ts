@@ -159,6 +159,7 @@ export async function saveConfig(_: ActionState, fd: FormData): Promise<ActionSt
 export async function tidyAction(): Promise<ActionState> {
   return guard(async () => {
     const r = await tidyUp(Date.now() + 250_000);
+    if (r.errori.length && !r.accorpati) throw new Error(`Accorpamento non riuscito: ${r.errori[0]}`);
     return done(
       `${r.doppioni} doppioni chiusi · ${r.accorpati} organizzatori accorpati in una sola mail` +
         (r.restanti ? ` · ${r.restanti} da fare (premi di nuovo)` : "") + ".",

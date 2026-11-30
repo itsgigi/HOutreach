@@ -103,7 +103,7 @@ export async function draftGroup(email: string, cfg?: Cfg) {
         : { stato: "da_approvare", approvato: "", gruppo: capo.id, codice_sconto: codice, oggetto: "", corpo: "" },
     })));
   } catch (e) {
-    await updateRow("Lead", "id", capo.id, { stato: "errore_bozza", gruppo: capo.id, note: "Bozza non generata: " + (e as Error).message.slice(0, 200) });
+    await updateRow("Lead", "id", capo.id, { note: "Bozza non generata: " + (e as Error).message.slice(0, 200) }).catch(() => {});
     throw e;
   }
 }
@@ -142,14 +142,18 @@ export async function tidyUp(deadline: number) {
   const cfg = await loadCfg();
   const emails = emailsToRegroup(await rows("Lead"));
   let accorpati = 0;
+  const errori: string[] = [];
   for (const e of emails) {
     if (Date.now() > deadline - 25_000) break;
     try {
       await draftGroup(e, cfg);
       accorpati++;
-    } catch {}
+    } catch (err) {
+      errori.push(`${e}: ${(err as Error).message}`);
+      console.error("[olimpia] accorpamento fallito", e, (err as Error).message);
+    }
   }
-  return { doppioni: doppioni.length, accorpati, restanti: emails.length - accorpati };
+  return { doppioni: doppioni.length, accorpati, restanti: emails.length - accorpati, errori };
 }
 
 /** Membri del gruppo di un capofila (o il lead da solo). */
