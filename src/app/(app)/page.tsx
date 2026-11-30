@@ -71,7 +71,7 @@ export default async function DaApprovare() {
             Nessuna bozza in attesa. Le nuove arrivano dopo ogni ricerca.
           </p>
         ) : (
-          daApprovare.map((l) => <ApprovalCard key={l.id} l={l} altri={membri(l.id)} />)
+          daApprovare.map((l) => <ApprovalCard key={`${l.id}:${l.oggetto}:${l.corpo?.length}:${membri(l.id).length}`} l={l} altri={membri(l.id)} />)
         )}
       </section>
 
