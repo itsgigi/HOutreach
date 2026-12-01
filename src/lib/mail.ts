@@ -63,26 +63,65 @@ export async function sendMail(opts: Outgoing) {
 /** Messaggio leggibile per gli errori IMAP (imapflow mette i dettagli in responseText). */
 export function imapErr(e: unknown) {
   const x = e as { message?: string; responseText?: string; serverResponseCode?: string; authenticationFailed?: boolean };
-  if (x?.authenticationFailed) return "IMAP: accesso rifiutato (password o accesso IMAP disattivato sulla casella)";
+  if (x?.authenticationFailed)
+    return `IMAP: accesso rifiutato da ${host("imap")}${x.responseText ? ` (risposta del server: ${x.responseText})` : ""}`;
   return ["IMAP", x?.message, x?.serverResponseCode, x?.responseText].filter(Boolean).join(": ");
 }
 
-function imapClient() {
+const METODI = ["AUTH=PLAIN", "LOGIN", "AUTH=LOGIN"];
+let metodoOk: string | undefined;
+
+function imapClient(loginMethod?: string) {
   return new ImapFlow({
     host: host("imap"),
     port: Number(process.env.IMAP_PORT ?? 993),
     secure: true,
-    auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS! },
+    auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS!, ...(loginMethod ? { loginMethod } : {}) },
     logger: false,
   });
+}
+
+/** Connessione IMAP: prova i metodi di login finché uno funziona (alcuni server ne rifiutano qualcuno). */
+async function connectImap() {
+  const ordine = metodoOk ? [metodoOk, ...METODI.filter((m) => m !== metodoOk)] : METODI;
+  let ultimo: unknown;
+  for (const m of ordine) {
+    const c = imapClient(m);
+    try {
+      await c.connect();
+      metodoOk = m;
+      return c;
+    } catch (e) {
+      ultimo = e;
+      if (!(e as { authenticationFailed?: boolean }).authenticationFailed) break; // errore di rete: inutile riprovare
+    }
+  }
+  throw new Error(imapErr(ultimo));
+}
+
+/** Diagnosi senza segreti: quale metodo di login funziona e cosa risponde il server. */
+export async function diagnoseImap() {
+  const out: Record<string, string> = { host: host("imap"), port: String(process.env.IMAP_PORT ?? 993), utente: process.env.SMTP_USER ?? "" };
+  for (const m of METODI) {
+    const c = imapClient(m);
+    try {
+      await c.connect();
+      out[m] = "OK";
+      out.capability = [...(c.capabilities?.keys?.() ?? [])].join(" ").slice(0, 300);
+      await c.logout().catch(() => {});
+    } catch (e) {
+      const x = e as { message?: string; responseText?: string; code?: string };
+      out[m] = [x.code, x.message, x.responseText].filter(Boolean).join(" · ").slice(0, 300);
+    }
+  }
+  return out;
 }
 
 /** Salva uno o più messaggi grezzi nella cartella Inviati (riconosciuta da IMAP o per nome). */
 export async function appendToSent(raws: Buffer[], date?: Date | Date[]) {
   if (!raws.length) return;
-  const client = imapClient();
+  const client = await connectImap();
   try {
-    await client.connect();
     const cartelle = await client.list();
     const sent =
       cartelle.find((c) => c.specialUse === "\\Sent") ??
@@ -116,9 +155,8 @@ function bodyPreview(source?: Buffer) {
 /** Legge le mail arrivate in INBOX dalla data indicata. */
 export async function fetchInbound(since: Date): Promise<InboundMsg[]> {
   if (!hasSmtp()) throw new Error("Lettura risposte non configurata: mancano SMTP_USER e SMTP_PASS su Vercel.");
-  const client = imapClient();
+  const client = await connectImap();
   try {
-    await client.connect();
   } catch (e) {
     throw new Error(imapErr(e));
   }
