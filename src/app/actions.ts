@@ -72,6 +72,12 @@ export async function leadAction(_: ActionState, fd: FormData): Promise<ActionSt
         await draftGroup(email);
         return done("Email aggiunta: bozza pronta (accorpata agli altri eventi dello stesso organizzatore, se ce ne sono).");
       }
+      case "risposto": {
+        const { membri } = await groupOf(id);
+        const quando = new Date().toISOString();
+        await updateRows("Lead", "id", membri.map((m) => ({ key: m.id, patch: { stato: "risposto", data_risposta: quando } })));
+        return done("Segnato come risposto.");
+      }
       case "riapri": {
         const l = await findLead(id);
         await updateLead(id, { stato: "nuovo", approvato: "" });

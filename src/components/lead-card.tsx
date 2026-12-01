@@ -188,6 +188,9 @@ export function LeadRow({ l, label }: { l: Lead; label: string }) {
                 {l.approvato === "SI" && l.stato === "da_approvare" ? "Annulla approvazione" : "Riporta in approvazione"}
               </SubmitButton>
             )}
+            {l.stato === "inviato" && (
+              <SubmitButton name="intent" value="risposto" className="btn-ghost" pendingText="…">Ha risposto</SubmitButton>
+            )}
             {l.stato === "errore_bozza" && (
               <SubmitButton name="intent" value="rigenera" className="btn-ghost" pendingText="…">↻ Rigenera bozza</SubmitButton>
             )}
