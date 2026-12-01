@@ -1,5 +1,7 @@
 import "server-only";
 import nodemailer from "nodemailer";
+import MailComposer from "nodemailer/lib/mail-composer";
+import { randomUUID } from "node:crypto";
 import { ImapFlow } from "imapflow";
 import type { InboundMsg } from "./email-core";
 
@@ -9,14 +11,32 @@ export const hasSmtp = () => Boolean(process.env.SMTP_USER && process.env.SMTP_P
 const host = (kind: "smtp" | "imap") =>
   kind === "smtp" ? process.env.SMTP_HOST || "smtp.gmail.com" : process.env.IMAP_HOST || "imap.gmail.com";
 
-export async function sendMail(opts: {
+type Outgoing = {
   fromName: string;
   from?: string;
   to: string;
   subject: string;
   text: string;
   inReplyTo?: string;
-}) {
+};
+
+const fromAddr = (o: Outgoing) => o.from || process.env.SMTP_USER!;
+const mailOptions = (o: Outgoing, messageId: string, date?: Date) => ({
+  from: { name: o.fromName, address: fromAddr(o) },
+  to: o.to,
+  subject: o.subject,
+  text: o.text,
+  messageId,
+  ...(date ? { date } : {}),
+  ...(o.inReplyTo ? { inReplyTo: o.inReplyTo, references: o.inReplyTo } : {}),
+});
+
+/** Il messaggio in formato grezzo (RFC 822), identico a quello spedito: serve per salvarlo in "Inviati". */
+export async function rawMessage(o: Outgoing, messageId: string, date?: Date): Promise<Buffer> {
+  return new MailComposer(mailOptions(o, messageId, date)).compile().build();
+}
+
+export async function sendMail(opts: Outgoing) {
   if (!hasSmtp()) throw new Error("Invio mail non configurato: mancano SMTP_USER e SMTP_PASS su Vercel.");
   const port = Number(process.env.SMTP_PORT ?? 465);
   const t = nodemailer.createTransport({
@@ -25,15 +45,49 @@ export async function sendMail(opts: {
     secure: port === 465,
     auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
   });
-  const from = opts.from || process.env.SMTP_USER!;
-  const info = await t.sendMail({
-    from: { name: opts.fromName, address: from },
-    to: opts.to,
-    subject: opts.subject,
-    text: opts.text,
-    ...(opts.inReplyTo ? { inReplyTo: opts.inReplyTo, references: opts.inReplyTo } : {}),
+  const dominio = fromAddr(opts).split("@")[1] || "localhost";
+  const messageId = `<${randomUUID()}@${dominio}>`;
+  const date = new Date();
+  await t.sendMail(mailOptions(opts, messageId, date));
+  // Copia nella cartella "Inviati" della casella (l'invio SMTP non la salva da solo). Se fallisce, l'invio resta valido.
+  let salvataInInviati = false;
+  try {
+    await appendToSent([await rawMessage(opts, messageId, date)], date);
+    salvataInInviati = true;
+  } catch (e) {
+    console.error("[olimpia] copia in Inviati non riuscita", (e as Error).message);
+  }
+  return { messageId, salvataInInviati };
+}
+
+function imapClient() {
+  return new ImapFlow({
+    host: host("imap"),
+    port: Number(process.env.IMAP_PORT ?? 993),
+    secure: true,
+    auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS! },
+    logger: false,
   });
-  return { messageId: String(info.messageId ?? "") };
+}
+
+/** Salva uno o più messaggi grezzi nella cartella Inviati (riconosciuta da IMAP o per nome). */
+export async function appendToSent(raws: Buffer[], date?: Date | Date[]) {
+  if (!raws.length) return;
+  const client = imapClient();
+  await client.connect();
+  try {
+    const cartelle = await client.list();
+    const sent =
+      cartelle.find((c) => c.specialUse === "\\Sent") ??
+      cartelle.find((c) => /^(inbox[./])?(sent|inviat[ie]|posta inviata|sent items|sent messages)$/i.test(c.path));
+    if (!sent) throw new Error("Cartella Inviati non trovata");
+    for (let i = 0; i < raws.length; i++) {
+      const d = Array.isArray(date) ? date[i] : date;
+      await client.append(sent.path, raws[i], ["\\Seen"], d);
+    }
+  } finally {
+    await client.logout().catch(() => {});
+  }
 }
 
 function bodyPreview(source?: Buffer) {
@@ -53,13 +107,7 @@ function bodyPreview(source?: Buffer) {
 /** Legge le mail arrivate in INBOX dalla data indicata. */
 export async function fetchInbound(since: Date): Promise<InboundMsg[]> {
   if (!hasSmtp()) throw new Error("Lettura risposte non configurata: mancano SMTP_USER e SMTP_PASS su Vercel.");
-  const client = new ImapFlow({
-    host: host("imap"),
-    port: Number(process.env.IMAP_PORT ?? 993),
-    secure: true,
-    auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS! },
-    logger: false,
-  });
+  const client = imapClient();
   await client.connect();
   const out: InboundMsg[] = [];
   const lock = await client.getMailboxLock("INBOX");

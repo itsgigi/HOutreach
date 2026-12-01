@@ -145,7 +145,10 @@ export function RepliesButton() {
           setMsg(null);
           const r = await fetch("/api/run/risposte", { method: "POST" }).then((x) => x.json()).catch(() => ({ errore: "Rete" }));
           setBusy(false);
-          setMsg(r.errore ? `Errore: ${r.errore}` : r.aggiornati ? `${r.aggiornati} lead aggiornati.` : "Nessuna nuova risposta.");
+          setMsg(r.errore ? `Errore: ${r.errore}` : [
+            r.aggiornati ? `${r.aggiornati} lead aggiornati` : "Nessuna nuova risposta",
+            r.copiate ? `${r.copiate} mail copiate in Inviati` : "",
+          ].filter(Boolean).join(" · ") + ".");
           await refreshAll();
           router.refresh();
         }}

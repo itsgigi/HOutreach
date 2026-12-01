@@ -4,7 +4,7 @@ import { loadCfg, parseData, isOn, type Cfg } from "./config";
 import { callClaude, extractJson, textOf } from "./claude";
 import { buildDiscoveryRequest, classify, findStoredDuplicates, type Estratto } from "./discovery-core";
 import { buildGroupDraftRequest, codiceGruppo, finalizeBody, followupText, dueFollowups, matchReplies } from "./email-core";
-import { sendMail, fetchInbound } from "./mail";
+import { sendMail, fetchInbound, rawMessage, appendToSent } from "./mail";
 
 type Row = Record<string, string>;
 const rows = async (tab: string) => (await readTab(tab)).rows as Row[];
@@ -175,11 +175,15 @@ export async function sendLead(id: string, edits: Record<string, string> = {}) {
   if (!l.oggetto?.trim() || !l.corpo?.trim()) throw new Error("Oggetto o messaggio vuoti.");
   if (membri.some((m) => m.stato === "opt_out")) throw new Error("Questo contatto ha chiesto di non essere contattato.");
   await updateRow("Lead", "id", id, { ...edits, approvato: "SI" });
-  const { messageId } = await sendMail({ fromName: cfg.hotel_nome, from: cfg.hotel_email, to: l.email_contatto, subject: l.oggetto, text: l.corpo });
+  const { messageId, salvataInInviati } = await sendMail({ fromName: cfg.hotel_nome, from: cfg.hotel_email, to: l.email_contatto, subject: l.oggetto, text: l.corpo });
   const quando = new Date().toISOString();
   await updateRows("Lead", "id", membri.map((m) => ({
     key: m.id,
-    patch: { stato: "inviato", approvato: "SI", data_invio: quando, message_id: messageId, thread_id: "", ...(m.id === id ? {} : { email_contatto: l.email_contatto }) },
+    patch: {
+      stato: "inviato", approvato: "SI", data_invio: quando, message_id: messageId, thread_id: "",
+      ...(salvataInInviati ? { in_posta_inviata: quando } : {}),
+      ...(m.id === id ? {} : { email_contatto: l.email_contatto }),
+    },
   })));
   return membri.length;
 }
@@ -204,6 +208,31 @@ export async function sendFollowups(deadline: number) {
     }
   }
   return n;
+}
+
+/** Copia in "Inviati" le mail già spedite che non ci sono ancora (es. quelle inviate prima di questa funzione). */
+export async function syncSent() {
+  const cfg = await loadCfg();
+  const leads = (await rows("Lead")).filter((l) =>
+    l.message_id && ["inviato", "risposto", "opt_out"].includes(l.stato) && !String(l.in_posta_inviata ?? "").trim());
+  const perMsg = new Map<string, Row[]>();
+  for (const l of leads) perMsg.set(l.message_id, [...(perMsg.get(l.message_id) ?? []), l]);
+  const raws: Buffer[] = [];
+  const date: Date[] = [];
+  const fatti: string[] = [];
+  for (const [mid, gruppo] of perMsg) {
+    const capo = gruppo.find((l) => l.corpo?.trim()) ?? gruppo[0];
+    if (!capo.corpo?.trim()) continue;
+    const d = parseData(capo.data_invio) ?? new Date();
+    raws.push(await rawMessage({ fromName: cfg.hotel_nome, from: cfg.hotel_email, to: capo.email_contatto, subject: capo.oggetto, text: capo.corpo }, mid, d));
+    date.push(d);
+    fatti.push(...gruppo.map((l) => l.id));
+  }
+  if (!raws.length) return 0;
+  await appendToSent(raws, date);
+  const quando = new Date().toISOString();
+  await updateRows("Lead", "id", fatti.map((id) => ({ key: id, patch: { in_posta_inviata: quando } })));
+  return raws.length;
 }
 
 // ---------------- Risposte ----------------
