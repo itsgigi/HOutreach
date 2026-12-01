@@ -60,6 +60,13 @@ export async function sendMail(opts: Outgoing) {
   return { messageId, salvataInInviati };
 }
 
+/** Messaggio leggibile per gli errori IMAP (imapflow mette i dettagli in responseText). */
+export function imapErr(e: unknown) {
+  const x = e as { message?: string; responseText?: string; serverResponseCode?: string; authenticationFailed?: boolean };
+  if (x?.authenticationFailed) return "IMAP: accesso rifiutato (password o accesso IMAP disattivato sulla casella)";
+  return ["IMAP", x?.message, x?.serverResponseCode, x?.responseText].filter(Boolean).join(": ");
+}
+
 function imapClient() {
   return new ImapFlow({
     host: host("imap"),
@@ -74,8 +81,8 @@ function imapClient() {
 export async function appendToSent(raws: Buffer[], date?: Date | Date[]) {
   if (!raws.length) return;
   const client = imapClient();
-  await client.connect();
   try {
+    await client.connect();
     const cartelle = await client.list();
     const sent =
       cartelle.find((c) => c.specialUse === "\\Sent") ??
@@ -85,6 +92,8 @@ export async function appendToSent(raws: Buffer[], date?: Date | Date[]) {
       const d = Array.isArray(date) ? date[i] : date;
       await client.append(sent.path, raws[i], ["\\Seen"], d);
     }
+  } catch (e) {
+    throw new Error(imapErr(e));
   } finally {
     await client.logout().catch(() => {});
   }
@@ -108,7 +117,11 @@ function bodyPreview(source?: Buffer) {
 export async function fetchInbound(since: Date): Promise<InboundMsg[]> {
   if (!hasSmtp()) throw new Error("Lettura risposte non configurata: mancano SMTP_USER e SMTP_PASS su Vercel.");
   const client = imapClient();
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (e) {
+    throw new Error(imapErr(e));
+  }
   const out: InboundMsg[] = [];
   const lock = await client.getMailboxLock("INBOX");
   try {
@@ -125,6 +138,8 @@ export async function fetchInbound(since: Date): Promise<InboundMsg[]> {
         });
       }
     }
+  } catch (e) {
+    throw new Error(imapErr(e));
   } finally {
     lock.release();
     await client.logout().catch(() => {});
