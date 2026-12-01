@@ -102,6 +102,16 @@ async function connectImap() {
 /** Diagnosi senza segreti: quale metodo di login funziona e cosa risponde il server. */
 export async function diagnoseImap() {
   const out: Record<string, string> = { host: host("imap"), port: String(process.env.IMAP_PORT ?? 993), utente: process.env.SMTP_USER ?? "" };
+  // stessa password sull'SMTP: se qui funziona e su IMAP no, il problema è lato casella, non la password
+  try {
+    const port = Number(process.env.SMTP_PORT ?? 465);
+    await nodemailer.createTransport({ host: host("smtp"), port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } }).verify();
+    out.smtp = `OK (${host("smtp")})`;
+  } catch (e) {
+    out.smtp = `${host("smtp")}: ${(e as Error).message}`.slice(0, 300);
+  }
+  out.lunghezza_password = String((process.env.SMTP_PASS ?? "").length);
+  out.spazi_ai_bordi = String((process.env.SMTP_PASS ?? "") !== (process.env.SMTP_PASS ?? "").trim());
   for (const m of METODI) {
     const c = imapClient(m);
     try {
